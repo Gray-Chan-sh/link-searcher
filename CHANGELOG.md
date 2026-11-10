@@ -1,3 +1,23 @@
+## 2026-11-11（第九十八轮）：文档补齐 —— Linux 虚拟机/无 GPU 环境「装包后窗口全白」的处置（仅文档，不升版本）
+
+> 起因：用户在 VMware 里新建 Ubuntu 虚拟机、安装本应用后打开只有一片空白页。
+> 根因是 **WebKitGTK 的 DMABUF 渲染器在虚拟显卡下不可用**（已在第五十四轮 Ubuntu 24.04 实机验证过，
+> 见 2026-10-22 条目），但当时只把解法写给了**源码开发**（`npm run tauri dev`），
+> **装包用户（.deb / AppImage、双击图标启动）完全对不上号** —— 那次记录既没给二进制名、
+> 也没说 GUI 启动不继承 shell 变量。本轮只补文档，**不动任何代码**。
+
+- **`README.md`（虚拟机 / 无 GPU 环境）**：从"只有 `npm run tauri dev`"扩成三条启动方式
+  （deb → `/usr/bin/link-searcher`、AppImage、源码开发），补 `LIBGL_ALWAYS_SOFTWARE=1` 兜底，
+  并新增「让双击图标也生效」—— 把 `.desktop` 的 `Exec=` 改成
+  `Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/link-searcher`（GUI 启动不继承 shell 变量），
+  或关掉 VMware「加速 3D 图形」。
+- **`docs/01-install.md`（步骤 4：首次启动）**：新增醒目提示块，面向**装包用户**给出现成命令
+  与 `.desktop` 改法，并在正文点明判别特征（窗口框正常、连左侧导航栏都没有）。
+- **`docs/11-faq.md` 新增「启动 / 显示相关」章节**：写明成因与判别依据
+  （`src/App.tsx` 前端无阻塞加载门 ⇒ 全白只可能是 webview 未渲染），
+  并给出三步排查顺序（前台跑看 stderr / `~/.local/share/link-searcher/app.log` /
+  `webkit2gtk` 版本 ≥ 2.42），附 `WEBKIT_FORCE_SANDBOX=0` 等后续手段。
+
 ## 2026-11-10（第九十七轮）：target 目录膨胀治理（不升版本）
 
 > 起因：`src-tauri/target` 涨到 **183 GB**，D 盘只剩 **3.1 GB** 空闲 —— 这个水位本身就会让

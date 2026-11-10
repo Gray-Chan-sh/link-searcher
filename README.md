@@ -292,11 +292,22 @@ npm run tauri dev
 
 > 开发版直接使用仓库内 `src-tauri/models/ppocrv5` 模型，OCR 零下载开箱可用。
 
-> **虚拟机 / 无 GPU 环境（Linux）**：窗口能弹出但内容全白时，是 WebKitGTK 的 DMABUF 渲染器在虚拟显卡（VMware/VirtualBox、软件渲染）下不可用，加环境变量即可：
+> **虚拟机 / 无 GPU 环境（Linux）：窗口弹出但内容全白** —— 是 WebKitGTK 的 DMABUF 渲染器在虚拟显卡（VMware/VirtualBox、软件渲染）下不可用，**非应用缺陷**；有正常 GPU 驱动的物理机不需要设置。加环境变量即可（`WEBKIT_DISABLE_DMABUF_RENDERER=1` 与 `WEBKIT_DISABLE_COMPOSITING_MODE=1` 效果相同，取其一）：
 > ```bash
+> # 源码开发
 > WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
+>
+> # 已装包：deb 装到 /usr/bin/link-searcher；AppImage 换成文件路径
+> WEBKIT_DISABLE_DMABUF_RENDERER=1 link-searcher
+> WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Link-Searcher_*.AppImage
 > ```
-> （`WEBKIT_DISABLE_COMPOSITING_MODE=1` 同样有效，两者取一。）这是 WebKitGTK 的已知行为，非应用缺陷；有正常 GPU 驱动的机器不需要设置。
+> 仍白可再试 `LIBGL_ALWAYS_SOFTWARE=1`（强制软件 OpenGL）。
+>
+> **让双击图标也生效**：GUI 启动不继承 shell 变量，得写进 `.desktop`（`/usr/share/applications/link-searcher.desktop`，或 `~/.local/share/applications/` 下的副本）：
+> ```ini
+> Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/link-searcher
+> ```
+> 或直接关掉 VMware 的「加速 3D 图形」（虚拟机设置 → 显示器）—— 不少环境下关掉后无需任何变量。排查细节见 [安装与首次启动](docs/01-install.md) 与 [常见问题](docs/11-faq.md)。
 
 ### 构建
 

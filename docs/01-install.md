@@ -54,6 +54,23 @@ npm run tauri dev
 - **中间主内容区**：搜索框和结果列表
 - **底部状态栏**：文件总数、已索引数、OCR 进度、上次扫描时间
 
+> **Linux 虚拟机 / 无 GPU 机器：窗口弹出了但内容全白？**
+>
+> 这是 WebKitGTK 的 DMABUF 渲染器在虚拟显卡（VMware / VirtualBox、软件渲染）下不可用，**不是应用缺陷**（窗口框、标题栏正常但没有内容，左侧导航栏也看不到）。手动装过 `.deb` / 下载过 `.AppImage` 的用户，在终端里加环境变量启动即可：
+>
+> ```bash
+> # .deb 安装（可执行文件在 /usr/bin/link-searcher）
+> WEBKIT_DISABLE_DMABUF_RENDERER=1 link-searcher
+>
+> # AppImage（换成实际文件名）
+> WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Link-Searcher_*.AppImage
+> ```
+>
+> `WEBKIT_DISABLE_COMPOSITING_MODE=1` 效果相同，两者取一；仍不行再加 `LIBGL_ALWAYS_SOFTWARE=1`。
+>
+> 想双击图标也生效，把 `.desktop` 的 `Exec=` 改成 `Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/link-searcher`；
+> 或者在 VMware 里关掉「虚拟机设置 → 显示器 → 加速 3D 图形」。完整排查顺序见 [常见问题](11-faq.md) 的「启动 / 显示相关」。
+
 ## 步骤 5：完成新手引导
 
 首次启动时，会弹出**新手引导向导**（Onboarding Wizard），按提示完成以下步骤：

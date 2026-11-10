@@ -4,6 +4,43 @@
 
 ---
 
+## 启动 / 显示相关
+
+### Q：Linux 上（尤其 VMware / VirtualBox 虚拟机）装完打开，窗口一片全白？
+
+A：这是 **WebKitGTK 的 DMABUF 渲染器在虚拟显卡 / 软件渲染下不可用**，不是应用缺陷。判别特征：窗口框和标题栏正常、但里面连左侧导航栏都没有一像素 —— 应用前端不依赖任何后端调用就能画出骨架（`src/App.tsx` 无阻塞加载门），所以"全白"只可能是 webview 没渲染。
+
+在终端里加环境变量启动（GUI 双击不会继承 shell 变量）：
+
+```bash
+# .deb 安装
+WEBKIT_DISABLE_DMABUF_RENDERER=1 link-searcher
+
+# AppImage
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Link-Searcher_*.AppImage
+
+# 源码开发
+WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
+```
+
+`WEBKIT_DISABLE_COMPOSITING_MODE=1` 效果相同（两者取一）；仍白再试 `LIBGL_ALWAYS_SOFTWARE=1`。
+
+**长期生效**：把 `.desktop` 的 `Exec=` 改为 `Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/link-searcher`（改 `/usr/share/applications/link-searcher.desktop`，或在 `~/.local/share/applications/` 下放一份副本），或直接关掉 VMware 的「虚拟机设置 → 显示器 → 加速 3D 图形」。
+
+按顺序确认（别盲试）：
+
+```bash
+WEBKIT_DISABLE_DMABUF_RENDERER=1 link-searcher 2>&1 | tail -40   # 1) 前台跑，看 stderr
+tail -50 ~/.local/share/link-searcher/app.log                    # 2) 应用自身日志
+dpkg -l | grep -i webkit2gtk                                     # 3) 2.42+ 才有 DMABUF 这条路径
+```
+
+- stderr **无任何输出**且依旧全白 → 基本锁定 webview 渲染，可再试 `WEBKIT_FORCE_SANDBOX=0`（精简系统/容器缺 `bwrap` 时会静默失败）。
+- `app.log` 有 panic 或 `failed to ...` → 是应用侧问题，带上日志反馈。
+- 前端一闪之后变白 → 用 debug 构建或 `npm run tauri dev` 在虚拟机里跑，报错会直接打到终端。
+
+---
+
 ## 搜索相关
 
 ### Q：搜索速度如何？
