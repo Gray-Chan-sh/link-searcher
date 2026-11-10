@@ -1,3 +1,24 @@
+## 2026-11-10（第九十七轮）：target 目录膨胀治理（不升版本）
+
+> 起因：`src-tauri/target` 涨到 **183 GB**，D 盘只剩 **3.1 GB** 空闲 —— 这个水位本身就会让
+> 链接阶段随机失败（AGENTS.md 记过的 `LNK1102` / `link.exe exit code 1327/1158` 都可能是它）。
+
+- **根因**：`target/debug/incremental` 占 **80.26 GB**，其中 **87 个 `link_searcher_lib-*` 会话
+  合计 70.36 GB**（每个约 1.3 GB）。incremental 会话目录按「编译指纹 hash」新建，**cargo 从不回收
+  旧的**；而本 crate 单次会话就有 1.3 GB，每次门禁全量 `cargo test --workspace` 换一次指纹就多一份。
+  「以前清理过」之后又长回来，正是这个机制，不是一次性事故。
+- **清理**：删除整个 `target/debug/incremental`（80.26 GB）。`debug` 由 172.46 GB 降到 92.2 GB，
+  D 盘空闲 3.1 → 47.6 GB。
+- **防复发**：`Cargo.toml` 新增 `[profile.test] incremental = false`（`debug = false` 段之后）——
+  积累都来自 `cargo test`，而测试不需要增量复用；`dev` / `tauri dev` 保持增量，热重载不变慢。
+  **验证**：改后跑完整的 `cargo test --workspace`（766 lib 用例 + 全部集成目标，EXIT=0），
+  `incremental` 目录会话数 = **0**、体积 = **0 MB**。
+- **口径记录**：cargo **没有**「只保留最新 N 个会话」的配置项（只有 0/1 开关），
+  `cargo-sweep` / `cargo-cache` 也不按会话数淘汰 → 想"只留最新"只能自己写脚本按 mtime 删。
+- **仍未处理的剩余占用（如实记录）**：`target/debug/deps` 约 88 GB（`.pdb` 29.0 GB / 557 个、
+  测试 `.exe` 23.8 GB / 496 个、`.rlib` 20.7 GB），同样是「15 个测试目标 × 多轮 hash 变体」的历史
+  产物，本次未清理；需要时可 `cargo clean` 或按 mtime 清过期产物（会触发部分重编）。
+
 ## 2026-11-08（第九十六轮）：问答质量六步改造 + 可复跑问题集（v1.5.16）
 
 > 起因：2026-11-07 的实测暴露四类问题 —— 跨轮沿用让上下文翻倍（24 份 / 56.6k 字）、
