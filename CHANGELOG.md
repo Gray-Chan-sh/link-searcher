@@ -15,9 +15,14 @@
   `incremental` 目录会话数 = **0**、体积 = **0 MB**。
 - **口径记录**：cargo **没有**「只保留最新 N 个会话」的配置项（只有 0/1 开关），
   `cargo-sweep` / `cargo-cache` 也不按会话数淘汰 → 想"只留最新"只能自己写脚本按 mtime 删。
-- **仍未处理的剩余占用（如实记录）**：`target/debug/deps` 约 88 GB（`.pdb` 29.0 GB / 557 个、
-  测试 `.exe` 23.8 GB / 496 个、`.rlib` 20.7 GB），同样是「15 个测试目标 × 多轮 hash 变体」的历史
-  产物，本次未清理；需要时可 `cargo clean` 或按 mtime 清过期产物（会触发部分重编）。
+- **第二轮：`deps` 按「mtime 早 7 天」清理（同日）**：脚本按「同一 crate 只保留 mtime 最新的变体、
+  其余且早于 7 天则删」扫描 `target/debug/{deps,build,examples}`，干跑 43.28 GB / 3966 项
+  （deps 40.62 / build 1.05 / examples 1.61），执行后 `failed = 0`。
+  **注意**：这类"保留最新变体"的裁剪**不能保证**留下 cargo 指纹当前引用的那一份（同 crate 在不同
+  profile / feature 下有多套产物），实测触发了 **648 个 crate 全量重编**（opt-level=3，耗时数分钟），
+  但结果更紧凑：`debug` 94.38 → **52.71 GB**，D 盘空闲 49.8 → **64.2 GB**，`cargo test --workspace`
+  EXIT=0（全部目标通过）。→ 以后要大幅回收空间**直接 `cargo clean`** 比变体裁剪更可预期。
+- **累计效果**：`src-tauri/target` 183 → **63.5 GB**，D 盘空闲 3.1 → **64.2 GB**。
 
 ## 2026-11-08（第九十六轮）：问答质量六步改造 + 可复跑问题集（v1.5.16）
 
