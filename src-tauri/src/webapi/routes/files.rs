@@ -210,12 +210,12 @@ async fn files_handler(
         _ => {}
     }
     if let Some(e) = &params.ext {
-        wheres.push("path LIKE ?");
-        sql_params.push(Box::new(format!("%.{e}")));
+        wheres.push("path LIKE ? ESCAPE '\\'");
+        sql_params.push(Box::new(format!("%.{}", crate::db::tracker::escape_like(e))));
     }
     if let Some(s) = &params.search {
-        wheres.push("path LIKE ?");
-        sql_params.push(Box::new(format!("%{s}%")));
+        wheres.push("path LIKE ? ESCAPE '\\'");
+        sql_params.push(Box::new(format!("%{}%", crate::db::tracker::escape_like(s))));
     }
 
     let where_clause = wheres.join(" AND ");
@@ -334,6 +334,22 @@ async fn abs_path_handler(
     drop(conn);
 
     let abs = resolve_tracked_file(&dir.path, &rec.path).map_err(|e| ApiError { error: e })?;
+
+    // Lark 外发目录白名单：配置非空时，只允许列出的目录（或其子目录）外发。
+    let allowed = crate::config::load_config().integrations.lark.export_allow_dirs;
+    if !allowed.is_empty() {
+        let abs_norm = crate::scanner::helpers::normalize_os_path(&abs.to_string_lossy());
+        let inside = allowed.iter().any(|d| {
+            let d = d.trim();
+            !d.is_empty() && crate::scanner::helpers::path_has_prefix(&abs_norm, d)
+        });
+        if !inside {
+            return Err(ApiError {
+                error: "file is outside lark export_allow_dirs".into(),
+            });
+        }
+    }
+
     let size = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(0);
     let name = abs
         .file_name()

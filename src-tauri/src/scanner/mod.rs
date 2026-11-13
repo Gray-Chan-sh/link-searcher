@@ -66,7 +66,7 @@ struct IndexingScope<'a> {
 impl<'a> IndexingScope<'a> {
     fn new(indexer: &'a IndexerService) -> Self {
         let previous = indexer.is_indexing();
-        indexer.set_indexing(true);
+        indexer.begin_indexing();
         // Start embedding with the scan rather than after it: the keepers poll
         // while indexing and drain each freshly-committed batch as it lands.
         indexer.ensure_embedding_keepers();
@@ -76,7 +76,10 @@ impl<'a> IndexingScope<'a> {
 
 impl Drop for IndexingScope<'_> {
     fn drop(&mut self) {
-        self.indexer.set_indexing(self.previous);
+        self.indexer.end_indexing();
+        // 嵌套扫描：只有最外层 scope 结束时 previous 才为 false；
+        // 但 keeper 应持续运行到所有 scope 都结束，因此不需要在这里重置。
+        let _ = self.previous;
     }
 }
 

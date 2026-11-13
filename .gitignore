@@ -89,3 +89,9 @@ docs/link-searcher-architecture.visual-check.json
 
 # Local PDF OCR samples and extracted outputs (may contain private documents)
 ocr_test/
+
+# E2E evaluation reports contain real-case PII; must not be committed
+e2e/reports/
+
+# Per-machine environment files
+.env.*

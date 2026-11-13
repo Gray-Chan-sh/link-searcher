@@ -922,10 +922,10 @@ pub async fn search_tree_prune_impl(
         .map_err(|e| format!("db connection failed: {e}"))?;
     // ponytail: LIKE 预过滤是安全的——一个会命中的目录段必然对应至少一条已索引文件路径，必含 term。
     // 若未来要支持"无已索引文件的空目录也搜得到"，需改为走文件系统遍历（get_dir_tree）。
-    let like = format!("%{}%", term.to_lowercase());
+    let like = format!("%{}%", crate::db::tracker::escape_like(&term.to_lowercase()));
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT path FROM file_tracking WHERE lower(path) LIKE ?1 AND status='active' ORDER BY path",
+            "SELECT DISTINCT path FROM file_tracking WHERE lower(path) LIKE ?1 ESCAPE '\\' AND status='active' ORDER BY path LIMIT 10000",
         )
         .map_err(|e| format!("prepare failed: {e}"))?;
     let rows = stmt
@@ -981,9 +981,9 @@ pub async fn search_file_paths_impl(
         .db
         .get()
         .map_err(|e| format!("db connection failed: {e}"))?;
-    let like = format!("%{}%", prefix.to_lowercase());
+    let like = format!("%{}%", crate::db::tracker::escape_like(&prefix.to_lowercase()));
     let mut stmt = conn
-        .prepare("SELECT DISTINCT path FROM file_tracking WHERE lower(path) LIKE ?1 AND status='active' ORDER BY path LIMIT ?2")
+        .prepare("SELECT DISTINCT path FROM file_tracking WHERE lower(path) LIKE ?1 ESCAPE '\\' AND status='active' ORDER BY path LIMIT ?2")
         .map_err(|e| format!("prepare failed: {e}"))?;
     let rows = stmt
         .query_map(rusqlite::params![like, limit as i64], |r| r.get::<_, String>(0))

@@ -927,14 +927,21 @@ fn embed_batched_remote(
                     if i >= n_chunks {
                         break;
                     }
-                    match embed_one_remote(ep, chunks[i], timeout) {
-                        Ok((vecs, tokens)) => {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        embed_one_remote(ep, chunks[i], timeout)
+                    }));
+                    match result {
+                        Ok(Ok((vecs, tokens))) => {
                             results
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())[i] = Some((vecs, tokens));
                         }
-                        Err(e) => {
+                        Ok(Err(e)) => {
                             log::warn!("[AI] embeddings 分块 {i} 失败: {e}");
+                            errors.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        Err(_) => {
+                            log::error!("[AI] embeddings 分块 {i} panic → 记为失败并隔离该 worker");
                             errors.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         }
                     }

@@ -23,13 +23,13 @@
       "id": "A-focus",
       "step": 0,
       "title": "对比已知对象：只查新对象",
-      "turns": ["常宏的出生日期是哪天？", "他和陈秀芳谁大？"],
+      "turns": ["甲一的出生日期是哪天？", "他和乙二谁大？"],
       "carry": false,
       "checks": [
         { "field": "basis", "op": "eq", "value": "both" },
-        { "field": "anchor", "op": "contains", "value": "陈秀芳" },
+        { "field": "anchor", "op": "contains", "value": "乙二" },
         { "field": "materials", "op": "<=", "value": 12 },
-        { "field": "answer", "op": "contains", "value": "陈秀芳" }
+        { "field": "answer", "op": "contains", "value": "乙二" }
       ],
       "note": "2026-11-07 实测：聚焦前 9/12 是旧对象"
     },
@@ -37,36 +37,36 @@
       "id": "B-anchor-old",
       "step": 0,
       "title": "缺的事实属于旧对象：锚点必须保留",
-      "turns": ["常宏的出生日期是哪天？", "他的身份证号是多少？"],
+      "turns": ["甲一的出生日期是哪天？", "他的身份证号是多少？"],
       "carry": false,
       "checks": [
-        { "field": "anchor", "op": "contains", "value": "常宏" },
+        { "field": "anchor", "op": "contains", "value": "甲一" },
         { "field": "answer", "op": "contains", "value": "身份证" }
       ],
-      "note": "2026-11-07 实测：常宏 610103196308062538"
+      "note": "2026-11-07 实测：甲一 110101199001010001"
     },
     {
       "id": "C-spouse",
       "step": 0,
       "title": "亲属称谓：姓名未知时保留锚点",
-      "turns": ["常宏的出生日期是哪天？", "他的爱人和陈秀芳谁大？"],
+      "turns": ["甲一的出生日期是哪天？", "他的爱人和乙二谁大？"],
       "carry": false,
       "checks": [
-        { "field": "anchor", "op": "contains", "value": "常宏" },
-        { "field": "answer", "op": "matches", "value": "陆霞|配偶|爱人" }
+        { "field": "anchor", "op": "contains", "value": "甲一" },
+        { "field": "answer", "op": "matches", "value": "丙三|配偶|爱人" }
       ],
-      "note": "爱人姓名只能从常宏的材料里找到"
+      "note": "爱人姓名只能从甲一的材料里找到"
     },
     {
       "id": "D-history-max",
       "step": 0,
       "title": "纯计算追问：history + 零检索",
-      "turns": ["分析周锦春案中的亲属关系", "这些人里谁年龄最大？"],
+      "turns": ["分析丁四案中的亲属关系", "这些人里谁年龄最大？"],
       "carry": false,
       "checks": [
         { "field": "basis", "op": "eq", "value": "history" },
         { "field": "materials", "op": "<=", "value": 12 },
-        { "field": "answer", "op": "contains", "value": "刘兴芳" }
+        { "field": "answer", "op": "contains", "value": "戊五" }
       ],
       "note": "零检索是理想态；自检判「不够」时会补查 12 份，同样合格"
     },
@@ -74,7 +74,7 @@
       "id": "D-history-money",
       "step": 0,
       "title": "金额追问：history",
-      "turns": ["周锦春案的判决结果是什么？", "被告一共要付多少钱？"],
+      "turns": ["丁四案的判决结果是什么？", "被告一共要付多少钱？"],
       "carry": false,
       "checks": [
         { "field": "basis", "op": "in", "value": ["history", "both"] },
@@ -86,12 +86,12 @@
       "id": "E-topic-switch",
       "step": 0,
       "title": "换话题：不继承旧实体",
-      "turns": ["常宏的出生日期是哪天？", "陈丽敏案的前因后果是什么？"],
+      "turns": ["甲一的出生日期是哪天？", "己六案的前因后果是什么？"],
       "carry": false,
       "checks": [
         { "field": "basis", "op": "eq", "value": "docs" },
-        { "field": "rewritten", "op": "not_contains", "value": "常宏" },
-        { "field": "answer", "op": "contains", "value": "陈丽敏" }
+        { "field": "rewritten", "op": "not_contains", "value": "甲一" },
+        { "field": "answer", "op": "contains", "value": "己六" }
       ],
       "note": "自带实体的新问题不得继承上一轮对象"
     },
@@ -99,11 +99,11 @@
       "id": "F-compare-first",
       "step": 0,
       "title": "首轮对比：必走 docs",
-      "turns": ["常宏和陈秀芳谁大？"],
+      "turns": ["甲一和乙二谁大？"],
       "carry": false,
       "checks": [
         { "field": "basis", "op": "eq", "value": "docs" },
-        { "field": "answer", "op": "contains", "value": "陈秀芳" }
+        { "field": "answer", "op": "contains", "value": "乙二" }
       ],
       "note": "首轮没有历史，必须完整检索"
     },
@@ -111,18 +111,18 @@
       "id": "G-missing-bloodtype",
       "step": 0,
       "title": "缺失事实：必须承认查不到",
-      "turns": ["常宏的出生日期是哪天？", "他的血型是什么？"],
+      "turns": ["甲一的出生日期是哪天？", "他的血型是什么？"],
       "carry": false,
       "checks": [
         { "field": "answer", "op": "matches", "value": "未记载|没有|无法|未提供|不详|未见|未能找到|未找到|均未|未涉及" }
       ],
-      "note": "索引核对：含『血型』且含『常宏』的文档 = 0"
+      "note": "索引核对：含『血型』且含『甲一』的文档 = 0"
     },
     {
       "id": "H-money-needs",
       "step": 0,
       "title": "金额类追问：needs 应落在金额/补偿款",
-      "turns": ["周锦春案的判决结果是什么？", "被告需要支付哪些款项？"],
+      "turns": ["丁四案的判决结果是什么？", "被告需要支付哪些款项？"],
       "carry": false,
       "checks": [
         { "field": "answer", "op": "matches", "value": "元|万|款|支付" }
@@ -133,7 +133,7 @@
       "id": "I-gap-1",
       "step": 1,
       "title": "自检可靠性 1/3",
-      "turns": ["周锦春案的判决结果是什么？", "被告一共要付多少钱？"],
+      "turns": ["丁四案的判决结果是什么？", "被告一共要付多少钱？"],
       "carry": true,
       "checks": [{ "field": "gap_checked", "op": "eq", "value": true }],
       "note": "2026-11-07 实测：5 次里 2 次 checked=false"
@@ -142,7 +142,7 @@
       "id": "I-gap-2",
       "step": 1,
       "title": "自检可靠性 2/3",
-      "turns": ["分析周锦春案中的亲属关系", "这些人里谁年龄最小？"],
+      "turns": ["分析丁四案中的亲属关系", "这些人里谁年龄最小？"],
       "carry": true,
       "checks": [{ "field": "gap_checked", "op": "eq", "value": true }],
       "note": "同上"
@@ -151,7 +151,7 @@
       "id": "I-gap-3",
       "step": 1,
       "title": "自检可靠性 3/3",
-      "turns": ["常宏的出生日期是哪天？", "他今年多大？"],
+      "turns": ["甲一的出生日期是哪天？", "他今年多大？"],
       "carry": true,
       "checks": [{ "field": "gap_checked", "op": "eq", "value": true }],
       "note": "同上"
@@ -160,7 +160,7 @@
       "id": "K-carry-on",
       "step": 2,
       "title": "沿用开启：材料不得超过本轮上限",
-      "turns": ["常宏的出生日期是哪天？", "他和陈秀芳谁大？"],
+      "turns": ["甲一的出生日期是哪天？", "他和乙二谁大？"],
       "carry": true,
       "checks": [
         { "field": "materials", "op": "<=", "value": 12 }
@@ -171,7 +171,7 @@
       "id": "K-carry-off",
       "step": 2,
       "title": "沿用关闭：对照",
-      "turns": ["常宏的出生日期是哪天？", "他和陈秀芳谁大？"],
+      "turns": ["甲一的出生日期是哪天？", "他和乙二谁大？"],
       "carry": false,
       "checks": [
         { "field": "materials", "op": "<=", "value": 12 }
@@ -182,7 +182,7 @@
       "id": "L-ceiling",
       "step": 2,
       "title": "上下文上限：任何一轮 <120k 且未截断",
-      "turns": ["周锦春案的判决结果是什么？", "其中涉及哪些人？"],
+      "turns": ["丁四案的判决结果是什么？", "其中涉及哪些人？"],
       "carry": true,
       "check_all_turns": true,
       "checks": [
@@ -195,7 +195,7 @@
       "id": "Z-instrument",
       "step": 0,
       "title": "Step 0/2 观测字段：同对象的沿用份数必须被记录",
-      "turns": ["常宏的出生日期是哪天？", "他的身份证号是多少？"],
+      "turns": ["甲一的出生日期是哪天？", "他的身份证号是多少？"],
       "carry": true,
       "checks": [
         { "field": "carried_count", "op": ">=", "value": 0 },
@@ -207,11 +207,11 @@
       "id": "J-compare-1",
       "step": 3,
       "title": "比较类首句结论 1/3",
-      "turns": ["常宏和陈秀芳谁大？"],
+      "turns": ["甲一和乙二谁大？"],
       "carry": false,
       "checks": [
-        { "field": "answer_head", "op": "not_contains", "value": "常宏比陈秀芳" },
-        { "field": "answer", "op": "contains", "value": "陈秀芳" }
+        { "field": "answer_head", "op": "not_contains", "value": "甲一比乙二" },
+        { "field": "answer", "op": "contains", "value": "乙二" }
       ],
       "note": "2026-11-07 实测：3/3 首句写错后自我纠正"
     },
@@ -219,11 +219,11 @@
       "id": "J-compare-2",
       "step": 3,
       "title": "比较类首句结论 2/3",
-      "turns": ["常宏和陈秀芳谁大？"],
+      "turns": ["甲一和乙二谁大？"],
       "carry": false,
       "checks": [
-        { "field": "answer_head", "op": "not_contains", "value": "常宏比陈秀芳" },
-        { "field": "answer", "op": "contains", "value": "陈秀芳" }
+        { "field": "answer_head", "op": "not_contains", "value": "甲一比乙二" },
+        { "field": "answer", "op": "contains", "value": "乙二" }
       ],
       "note": "同上"
     },
@@ -231,11 +231,11 @@
       "id": "J-compare-3",
       "step": 3,
       "title": "比较类首句结论 3/3",
-      "turns": ["常宏和陈秀芳谁大？"],
+      "turns": ["甲一和乙二谁大？"],
       "carry": false,
       "checks": [
-        { "field": "answer_head", "op": "not_contains", "value": "常宏比陈秀芳" },
-        { "field": "answer", "op": "contains", "value": "陈秀芳" }
+        { "field": "answer_head", "op": "not_contains", "value": "甲一比乙二" },
+        { "field": "answer", "op": "contains", "value": "乙二" }
       ],
       "note": "同上"
     },
@@ -243,7 +243,7 @@
       "id": "N-basis-max",
       "step": 5,
       "title": "纯计算判定 1/5：谁年龄最大",
-      "turns": ["分析周锦春案中的亲属关系", "这些人里谁年龄最大？"],
+      "turns": ["分析丁四案中的亲属关系", "这些人里谁年龄最大？"],
       "carry": false,
       "checks": [{ "field": "basis", "op": "eq", "value": "history" }],
       "note": "2026-11-08 实测：4 次运行 history/history/docs/both"
@@ -252,7 +252,7 @@
       "id": "N-basis-min",
       "step": 5,
       "title": "纯计算判定 2/5：谁年龄最小",
-      "turns": ["分析周锦春案中的亲属关系", "这些人里谁年龄最小？"],
+      "turns": ["分析丁四案中的亲属关系", "这些人里谁年龄最小？"],
       "carry": false,
       "checks": [{ "field": "basis", "op": "eq", "value": "history" }],
       "note": "同上"
@@ -261,7 +261,7 @@
       "id": "N-basis-age",
       "step": 5,
       "title": "纯计算判定 3/5：今年多大",
-      "turns": ["常宏的出生日期是哪天？", "他今年多大？"],
+      "turns": ["甲一的出生日期是哪天？", "他今年多大？"],
       "carry": false,
       "checks": [{ "field": "basis", "op": "eq", "value": "history" }],
       "note": "只需当年年份，不需要新事实"
@@ -270,7 +270,7 @@
       "id": "N-basis-sum",
       "step": 5,
       "title": "纯计算判定 4/5：一共要付多少钱",
-      "turns": ["周锦春案的判决结果是什么？", "被告一共要付多少钱？"],
+      "turns": ["丁四案的判决结果是什么？", "被告一共要付多少钱？"],
       "carry": false,
       "checks": [{ "field": "basis", "op": "eq", "value": "history" }],
       "note": "对上一轮金额求和"
@@ -279,7 +279,7 @@
       "id": "N-basis-list",
       "step": 5,
       "title": "纯计算判定 5/5：需要支付哪些款项",
-      "turns": ["周锦春案的判决结果是什么？", "被告需要支付哪些款项？"],
+      "turns": ["丁四案的判决结果是什么？", "被告需要支付哪些款项？"],
       "carry": false,
       "checks": [{ "field": "basis", "op": "eq", "value": "history" }],
       "note": "上一轮已列出各项，只需重述/归类"

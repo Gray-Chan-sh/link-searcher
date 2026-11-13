@@ -1,3 +1,33 @@
+## 2026-11-13（第九十九轮）：Phase 1 Critical 紧急止血与安全封堵（不升版本）
+
+> 按 `REVIEW_FINAL.md` Phase 1 P0 清单逐项封堵数据泄露、局域网越权、RAG 范围隔离缺陷、
+> 并发崩溃与索引/向量不一致风险。
+
+- **隐私报告清库**：`git rm -r --cached e2e/reports` 并从仓库移除；`.gitignore` 新增
+  `e2e/reports/` 与 `.env.*`；`e2e/questions.json` 中的真实姓名与身份证号已脱敏替换。
+- **Web API 收敛高危文件系统原语**：Web 端 `POST /api/backup/export` / `/api/backup/remap` /
+  `/api/dirs` 返回 `501`（仅限桌面端）；`settings_bind` 默认回退由 `0.0.0.0` 改为 `127.0.0.1`
+  (`src-tauri/src/webapi/routes/backup.rs`, `dirs.rs`, `mod.rs`)。
+- **RAG 范围隔离与 LIKE 转义**：新增 `scanner::helpers::path_has_prefix` 组件边界前缀判定，
+  统一替换 `hit_in_scope`、`find_matching_dir` 与 scope 过滤中的裸 `starts_with`；
+  `db::tracker::escape_like` 统一转义 `%` / `_` / `\`，所有 `LIKE` 查询显式声明 `ESCAPE '\'`；
+  未识别为文件/目录的 scope 路径不再盲目压入 `path_prefixes`
+  (`retrieval.rs`, `prompt.rs`, `watcher.rs`, `tracker.rs`, `search.rs`, `files.rs`)。
+- **飞书外发白名单与跨私聊校验**：`abs_path_handler` 强制执行
+  `integrations.lark.export_allow_dirs` 目录白名单；卡片回调 `Retry` / `OpenDetail` / `Stop`
+  先校验 `session_id` 属于当前 `chat_id` (`webapi/routes/files.rs`, `lark-bot/src/main.rs`)。
+- **并发 panic 与 OCR 引擎锁泄漏**：`embed_batched_remote` 的 worker 内包裹
+  `catch_unwind`，单块 panic 不再拖垮整批；`with_engine_timed` 改由父线程持有 OCR permit
+  与引擎池，超时后 `reload_engine_pool()` 丢弃旧池，避免卡死实例永久阻塞后续调用
+  (`ai/mod.rs`, `extractor/paddleocr.rs`)。
+- **备份链合并保留 `.ls-index/` 元数据**：`merge_chain` 对 `meta.json` / `.managed.json` 等
+  非 segment 索引文件使用 `.ls-index/` 子目录作为源/目标，保持与快照一致的相对层级
+  (`commands/backup.rs`)。
+- **索引期间清理旧向量与嵌套扫描计数**：`batch_index` Phase 2 对内容变更文件调用
+  `clear_stale_embeddings`；`is_indexing` 由 `AtomicBool` 改为 `AtomicUsize` 引用计数，
+  防止并发扫描提前结束 embedding keeper (`indexer.rs`, `scanner/mod.rs`,
+  `commands/index/embeddings.rs`)。
+
 ## 2026-11-11（第九十八轮）：文档补齐 —— Linux 虚拟机/无 GPU 环境「装包后窗口全白」的处置（仅文档，不升版本）
 
 > 起因：用户在 VMware 里新建 Ubuntu 虚拟机、安装本应用后打开只有一片空白页。

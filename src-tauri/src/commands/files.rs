@@ -857,12 +857,12 @@ pub(crate) fn query_file_list(
     }
 
     if let Some(e) = ext {
-        wheres.push("path LIKE ?".into());
-        params.push(Box::new(format!("%.{e}")));
+        wheres.push("path LIKE ? ESCAPE '\\'".into());
+        params.push(Box::new(format!("%.{}", crate::db::tracker::escape_like(e))));
     }
     if let Some(s) = search {
-        wheres.push("path LIKE ?".into());
-        params.push(Box::new(format!("%{s}%")));
+        wheres.push("path LIKE ? ESCAPE '\\'".into());
+        params.push(Box::new(format!("%{}%", crate::db::tracker::escape_like(s))));
     }
 
     let quality_join = match quality {

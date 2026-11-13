@@ -498,21 +498,26 @@ where
     F: FnOnce(&Engine) -> Result<T, String> + Send + 'static,
     T: Send + 'static,
 {
+    // 在父线程拿 OCR 许可与引擎池 Arc：超时后父线程可以归还许可并把卡死的
+    // 引擎池从全局 POOL 中丢弃，避免毒化实例永久阻塞后续调用。
+    let _permit = crate::load::acquire_ocr();
+    let pool = engine_pool()?;
+
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = thread::spawn(move || {
-        let result = with_engine(f);
+        let result = pool.with_engine(f);
         let _ = tx.send(result);
     });
     match rx.recv_timeout(Duration::from_secs(120)) {
         Ok(v) => v,
         Err(_) => {
             // ⚠️ 超时必须**直接返回**，不要 `join()`：卡死的推理线程会让 join 永久
-            // 阻塞，超时形同虚设，还会把调用者（rayon worker）连同 OcrGate 许可一起
-            // 拖死 —— 整批提取停摆而日志里看不到任何东西（旧实现就是这样）。
-            // 这里放弃该线程：它持有引擎锁与 load 许可（有界泄漏，每个卡住的调用一次），
-            // 后续调用由 OcrGate 的「零进展」判定救出（见 `extractor/ocr.rs`）。
-            log::error!("[OCR] PaddleOCR 单图推理超过 120s → 放弃等待该线程（不 join）");
+            // 阻塞，超时形同虚设，还会把调用者（rayon worker）拖死。
+            // 这里放弃该线程：它仍持有旧引擎池里的一个引擎锁，但全局 POOL 已被
+            // 替换，后续调用会构建新池；OCR 许可也已在父线程释放。
+            log::error!("[OCR] PaddleOCR 单图推理超过 120s → 丢弃旧引擎池并放弃等待该线程（不 join）");
             drop(handle); // 显式说明：故意不 join，线程自行消亡
+            reload_engine_pool();
             Err("PaddleOCR timed out after 120s".to_string())
         }
     }

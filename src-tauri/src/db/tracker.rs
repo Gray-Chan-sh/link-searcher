@@ -223,11 +223,21 @@ pub fn get_file_by_path(conn: &Connection, path: &str) -> Result<Option<FileReco
     Ok(rows.next().transpose()?)
 }
 
+/// Escape SQLite LIKE metacharacters `%`, `_` and the escape character `\`.
+pub fn escape_like(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| match c {
+            '\\' | '%' | '_' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect()
+}
+
 /// Search files by path fragment (LIKE %path%). Returns at most `limit` file IDs.
 pub fn search_file_ids_by_path_fragment(conn: &Connection, fragment: &str, limit: usize) -> Result<Vec<String>> {
-    let like = format!("%{}%", fragment);
+    let like = format!("%{}%", escape_like(fragment));
     let mut s = conn.prepare(
-        "SELECT id FROM file_tracking WHERE lower(path) LIKE ?1 AND status='active' ORDER BY path LIMIT ?2"
+        "SELECT id FROM file_tracking WHERE lower(path) LIKE ?1 ESCAPE '\\' AND status='active' ORDER BY path LIMIT ?2"
     ).context("prepare search_file_ids_by_path_fragment")?;
     let rows = s.query_map(rusqlite::params![like, limit as i64], |row| row.get::<_, String>(0))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().context("collect search_file_ids_by_path_fragment")
@@ -736,8 +746,8 @@ pub fn path_match_files(conn: &Connection, keywords: &[String]) -> Result<Vec<(S
         if i > 0 {
             sql.push_str(" OR ");
         }
-        sql.push_str(&format!("path LIKE ?{}", i + 1));
-        params.push(format!("%{kw}%"));
+        sql.push_str(&format!("path LIKE ?{} ESCAPE '\\'", i + 1));
+        params.push(format!("%{}%", escape_like(kw)));
     }
     sql.push(')');
     let mut stmt = conn.prepare(&sql)?;

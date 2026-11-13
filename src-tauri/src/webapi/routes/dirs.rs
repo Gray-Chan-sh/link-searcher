@@ -1,7 +1,8 @@
 use axum::{
     extract::{Query, State},
-    response::Json,
+    response::{IntoResponse, Json},
     routing::get,
+    http::StatusCode,
     Router,
 };
 use serde::Deserialize;
@@ -43,6 +44,7 @@ async fn dirs_handler(
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct AddDirBody {
     path: String,
     #[serde(default)]
@@ -52,14 +54,14 @@ struct AddDirBody {
 }
 
 async fn add_dir_handler(
-    State(state): State<ApiState>,
-    Json(body): Json<AddDirBody>,
-) -> Result<Json<crate::commands::dirs::DirConfigResponse>, ApiError> {
-    let app_state = state.app_handle.state::<AppState>();
-    let dir = crate::commands::dirs::add_dir(app_state, body.path, body.alias, body.recursive)
-        .await
-        .map_err(|e| ApiError { error: e })?;
-    Ok(Json(dir))
+    _state: State<ApiState>,
+    Json(_body): Json<AddDirBody>,
+) -> axum::response::Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(serde_json::json!({ "error": "adding indexed directories is not available via web API; use the desktop app" })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

@@ -605,9 +605,23 @@ fn merge_chain(backup_dir: &std::path::Path, chain: &mut ChainHead) -> Result<()
         for snap in chain.snapshots[..to_merge].iter().rev() {
             if snap.files.iter().any(|f| &f.name == name) {
                 let snap_dir = backup_dir.join(&snap.id);
-                let src = snap_dir.join(name);
+                let (src, dst) = match name.as_str() {
+                    "data.db" | "config.json" | "chat_history.json" => {
+                        (snap_dir.join(name), merged_dir.join(name))
+                    }
+                    _ => {
+                        // 索引元数据（meta.json / .managed.json 等）实际存放在
+                        // `.ls-index/` 子目录下，合并时必须保持相同层级。
+                        let src = snap_dir.join(INDEX_DIR_NAME).join(name);
+                        let dst = merged_dir.join(INDEX_DIR_NAME).join(name);
+                        if let Some(parent) = dst.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("failed to create {parent:?}: {e}"))?;
+                        }
+                        (src, dst)
+                    }
+                };
                 if src.is_file() {
-                    let dst = merged_dir.join(name);
                     std::fs::copy(&src, &dst).map_err(|e| format!("failed to copy {src:?}: {e}"))?;
                     merged_files.push(file.clone());
                     merged_size += file.size;

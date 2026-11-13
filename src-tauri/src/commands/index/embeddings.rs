@@ -2,7 +2,7 @@
 //! plus the debounced post-index scheduler.
 
 use std::collections::{hash_map::Entry, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Context;
@@ -300,7 +300,7 @@ fn spawn_keeper(
     bit: usize,
     name: &str,
     pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
-    flag: Arc<AtomicBool>,
+    flag: Arc<AtomicUsize>,
     run: fn(&r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>) -> Result<BackfillReport, String>,
     task: &'static str,
 ) {
@@ -323,6 +323,7 @@ fn keeper_should_continue(processed: u64, is_indexing: bool) -> bool {
     processed > 0 || is_indexing
 }
 
+
 /// Keep doc- and chunk-level embedding running *alongside* a scan instead of
 /// only after it. Two keeper threads each drain their own queue; the
 /// shard-scoped [`BACKFILL_LOCK`] makes them alternate, so neither starves the
@@ -333,7 +334,7 @@ fn keeper_should_continue(processed: u64, is_indexing: bool) -> bool {
 /// on the scan/watcher path. Idempotent — a no-op while a pair is already alive.
 pub fn ensure_embedding_keepers(
     db: &r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
-    is_indexing: Arc<AtomicBool>,
+    is_indexing: Arc<AtomicUsize>,
 ) {
     if !crate::ai::embedding_enabled() {
         return;
@@ -366,7 +367,7 @@ pub fn ensure_embedding_keepers(
 /// [`run_backfill_chunk_embeddings`].
 fn run_keeper_loop(
     db: &r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
-    is_indexing: &AtomicBool,
+    is_indexing: &AtomicUsize,
     run: fn(&r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>) -> Result<BackfillReport, String>,
     task: &str,
 ) {
@@ -401,7 +402,7 @@ fn run_keeper_loop(
                 0
             }
         };
-        if !keeper_should_continue(processed, is_indexing.load(Ordering::Acquire)) {
+        if !keeper_should_continue(processed, is_indexing.load(Ordering::Acquire) > 0) {
             log::info!("[AI] 嵌入 keeper 退出（{task} 已排空且索引已停止）");
             return;
         }

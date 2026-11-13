@@ -100,7 +100,9 @@ pub(super) fn hit_in_scope(
         return true;
     }
     match prefixes {
-        Some(ps) => ps.iter().any(|p| path.starts_with(p.trim_end_matches('/'))),
+        Some(ps) => ps
+            .iter()
+            .any(|p| crate::scanner::helpers::path_has_prefix(path, p)),
         // 无目录前缀但范围点了文件（scope_ids 非空）：非白名单成员一律拦截；
         // 无任何范围条目：全库检索放行。
         None => scope_ids.is_none(),
@@ -481,8 +483,8 @@ pub(super) fn trace_rank<'a>(
 pub(super) fn trace_target_ids(ctx: &RetrievalCtx, sub: &str) -> Vec<String> {
     if sub.is_empty() { return Vec::new(); }
     let Ok(conn) = ctx.db.get() else { return Vec::new() };
-    let Ok(mut stmt) = conn.prepare("SELECT id FROM file_tracking WHERE path LIKE ?1") else { return Vec::new() };
-    let pat = format!("%{sub}%");
+    let Ok(mut stmt) = conn.prepare("SELECT id FROM file_tracking WHERE path LIKE ?1 ESCAPE '\\'") else { return Vec::new() };
+    let pat = format!("%{}%", crate::db::tracker::escape_like(sub));
     stmt.query_map([&pat], |r| r.get::<_, String>(0))
         .map(|it| it.filter_map(|x| x.ok()).collect())
         .unwrap_or_default()

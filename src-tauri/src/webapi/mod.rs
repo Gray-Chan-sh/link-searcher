@@ -310,7 +310,7 @@ pub fn settings_bind(app_state: &AppState) -> String {
             && !bind.is_empty() {
                 return bind;
             }
-    "0.0.0.0".to_string()
+    "127.0.0.1".to_string()
 }
 
 fn load_dev_mode(app_state: &AppState) -> bool {

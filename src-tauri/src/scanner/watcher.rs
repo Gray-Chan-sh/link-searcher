@@ -227,7 +227,7 @@ fn find_matching_dir(
     let normalized = path.to_string_lossy().replace('\\', "/");
     for (dir_id, dir_path) in watches {
         let dir_normalized = dir_path.to_string_lossy().replace('\\', "/");
-        if normalized.starts_with(&dir_normalized) {
+        if crate::scanner::helpers::path_has_prefix(&normalized, &dir_normalized) {
             return Some(dir_id.clone());
         }
     }

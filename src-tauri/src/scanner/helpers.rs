@@ -320,6 +320,23 @@ pub fn to_absolute(dir_root: &str, rel_path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(dir_root).join(rel_path)
 }
 
+/// True if `path` is exactly `prefix` or a direct descendant (component-boundary match).
+///
+/// Both sides are normalized to forward slashes. This prevents the classic
+/// `/foo/bar` matching `/foo/b` prefix bug when using plain `starts_with`.
+pub fn path_has_prefix(path: &str, prefix: &str) -> bool {
+    let path = normalize_os_path(path);
+    let prefix = normalize_os_path(prefix);
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        return true;
+    }
+    if path == prefix {
+        return true;
+    }
+    path.starts_with(&format!("{prefix}/"))
+}
+
 /// Normalize an OS path string to the internal canonical form used by the
 /// database and frontend: forward slashes only, no Windows verbatim prefix.
 ///

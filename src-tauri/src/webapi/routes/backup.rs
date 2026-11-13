@@ -8,9 +8,8 @@ use serde::Deserialize;
 use tauri::Manager;
 
 use crate::commands::backup::{
-    delete_backup, export_backup, get_backup_status, get_dead_dirs, list_backups, remap_dir,
-    remove_dir_with_files, trigger_backup, BackupExportResult, BackupInfo, BackupSnapshot,
-    DeadDirInfo,
+    delete_backup, get_backup_status, get_dead_dirs, list_backups,
+    remove_dir_with_files, trigger_backup, BackupInfo, BackupSnapshot, DeadDirInfo,
 };
 use crate::state::AppState;
 use crate::webapi::state::ApiState;
@@ -85,6 +84,7 @@ async fn dead_dirs_handler(
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct RemapBody {
     #[serde(rename = "dirId")]
     dir_id: String,
@@ -93,14 +93,10 @@ struct RemapBody {
 }
 
 async fn remap_handler(
-    State(state): State<ApiState>,
-    axum::Json(body): axum::Json<RemapBody>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let app_state = state.app_handle.state::<AppState>();
-    remap_dir(app_state, body.dir_id, body.new_path)
-        .await
-        .map(|_| Json(serde_json::json!({ "ok": true })))
-        .map_err(|e| ApiError { error: e })
+    _state: State<ApiState>,
+    axum::Json(_body): axum::Json<RemapBody>,
+) -> axum::response::Response {
+    not_implemented("backup remap is not available via web API; use the desktop app").await
 }
 
 async fn remove_dir_with_files_handler(
@@ -115,6 +111,7 @@ async fn remove_dir_with_files_handler(
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct ExportBody {
     #[serde(rename = "destPath")]
     dest_path: String,
@@ -124,14 +121,10 @@ struct ExportBody {
 }
 
 async fn export_handler(
-    State(state): State<ApiState>,
-    axum::Json(body): axum::Json<ExportBody>,
-) -> Result<Json<BackupExportResult>, ApiError> {
-    let app_state = state.app_handle.state::<AppState>();
-    export_backup(app_state, body.dest_path, body.password, body.backup_name)
-        .await
-        .map(Json)
-        .map_err(|e| ApiError { error: e })
+    _state: State<ApiState>,
+    axum::Json(_body): axum::Json<ExportBody>,
+) -> axum::response::Response {
+    not_implemented("backup export is not available via web API; use the desktop app").await
 }
 
 // ponytail: restore endpoints are 501 stubs — they call app.restart() which

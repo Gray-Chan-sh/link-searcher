@@ -35,11 +35,11 @@ pub struct IndexerService {
     batch_io_concurrency: AtomicUsize,
     writer_buffer_mb: AtomicUsize,
     cancel_scan: Arc<AtomicBool>,
-    /// True while a scan/indexing pass is running. Owned here (not just in
-    /// `AppState`) so the [`Scanner`](crate::scanner::Scanner) can flip it
-    /// around each scan and the embedding keepers can stay alive across long
-    /// extraction batches instead of exiting between them.
-    is_indexing: Arc<AtomicBool>,
+    /// Reference count of active scan/indexing passes. Owned here (not just in
+    /// `AppState`) so the [`Scanner`](crate::scanner::Scanner) can nest scans
+    /// safely and the embedding keepers can stay alive across long extraction
+    /// batches instead of exiting between them.
+    is_indexing: Arc<AtomicUsize>,
 }
 
 // SAFETY: IndexWriter is `Send` (it holds owned channels + Arc<Mutex<…>>).
@@ -535,7 +535,7 @@ impl IndexerService {
             batch_io_concurrency: AtomicUsize::new(DEFAULT_BATCH_IO_CONCURRENCY),
             writer_buffer_mb: AtomicUsize::new(DEFAULT_WRITER_BUFFER_MB),
             cancel_scan,
-            is_indexing: Arc::new(AtomicBool::new(false)),
+            is_indexing: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -666,6 +666,8 @@ impl IndexerService {
                             });
                             continue;
                         }
+                        // 内容变更时清理旧向量，避免旧内容继续参与语义排序。
+                        Self::clear_stale_embeddings(&conn, &file_id, &data.hash);
                         pending_idx.push((file_id, data.hash));
                     }
                     Err((file_id, err)) => {
@@ -1178,19 +1180,24 @@ impl IndexerService {
         self.writer_buffer_mb.load(Ordering::Relaxed)
     }
 
-    /// Whether a scan/indexing pass is currently running (see [`Self::is_indexing`]).
+    /// Whether a scan/indexing pass is currently running.
     pub fn is_indexing(&self) -> bool {
-        self.is_indexing.load(Ordering::Acquire)
+        self.is_indexing.load(Ordering::Acquire) > 0
     }
 
-    /// Set the indexing-in-progress flag. Used by the scanner (via
-    /// `IndexingScope`) around each scan.
-    pub fn set_indexing(&self, value: bool) {
-        self.is_indexing.store(value, Ordering::Release);
+    /// Increment the active-indexing reference count.
+    pub fn begin_indexing(&self) {
+        self.is_indexing.fetch_add(1, Ordering::Release);
     }
 
-    /// Shared handle to the indexing flag, for the embedding keepers.
-    pub fn is_indexing_flag(&self) -> Arc<AtomicBool> {
+    /// Decrement the active-indexing reference count.
+    pub fn end_indexing(&self) {
+        // 避免 underflow（防御性）。
+        let _ = self.is_indexing.fetch_sub(1, Ordering::Release);
+    }
+
+    /// Shared handle to the indexing counter, for the embedding keepers.
+    pub fn is_indexing_flag(&self) -> Arc<AtomicUsize> {
         self.is_indexing.clone()
     }
 

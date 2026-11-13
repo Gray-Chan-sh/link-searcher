@@ -888,7 +888,8 @@ fn assemble_conversation_prompt(
             // LIKE 回退：路径片段匹配
             if let Ok(ids) = crate::db::tracker::search_file_ids_by_path_fragment(&conn, p, 2)
                 && ids.len() == 1
-                    && let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(&conn, &ids[0]) {
+                    && let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(&conn, &ids[0])
+                    && crate::scanner::helpers::path_has_prefix(&rec.path, p) {
                         scope_file_resolved.push((rec.id, rec.path));
                         continue;
                     }
@@ -903,7 +904,13 @@ fn assemble_conversation_prompt(
             // 真实目录，直接锚定原始路径前缀过滤；不做任何模糊/片段解析——
             // 字符级模糊会把仅含相同字符子序列的范围外目录（如真实库中并存的
             // "案件/HJ 和嘉 名誉权案"）误收进允许前缀，造成跨目录证据泄漏。
-            path_prefixes.push(p.to_string());
+            // 若路径看起来像文件（有扩展名）但又没命中，不再盲目加入前缀，
+            // 避免把未识别的文件路径变成子串过滤条件。
+            if std::path::Path::new(p).extension().is_some() {
+                log::warn!("[AI] scope 路径未识别为文件或目录，忽略：{p}");
+            } else {
+                path_prefixes.push(p.to_string());
+            }
         }
         drop(conn);
     }
@@ -927,7 +934,11 @@ fn assemble_conversation_prompt(
                     continue;
                 }
             // 否则按相对路径前缀过滤（子目录/文件夹）：直接锚定原始路径前缀
-            path_prefixes.push(p.to_string());
+            if std::path::Path::new(p).extension().is_some() {
+                log::warn!("[AI] mention 目录未识别且带扩展名，忽略：{p}");
+            } else {
+                path_prefixes.push(p.to_string());
+            }
         }
         drop(conn);
     }

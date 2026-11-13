@@ -763,6 +763,12 @@ fn anchor_text(session: &Value) -> String {
     }
 }
 
+/// 校验 `session_id` 是否已绑定到当前私聊。
+fn session_belongs_to_chat(http: &Http, chat_id: &str, session_id: &str) -> Result<bool, String> {
+    let briefs = http.chat_sessions(chat_id)?;
+    Ok(briefs.iter().any(|b| b.id == session_id))
+}
+
 /// 切换会话并回执（切完**不发**整张列表：避免刷屏，用户想再看看列表可以发 `/sessions`）。
 fn do_switch(http: &Http, chat_id: &str, session_id: &str, reply_to: &str) -> Result<(), String> {
     let v = http.put(
@@ -1312,6 +1318,10 @@ fn handle_card_line(http: &Arc<Http>, line: &str, allowed_users: &[String]) -> R
                 crate::card::CardAction::OpenDetail { session_id } => {
                     // 动作本身**不需要回调 token**：直接 reply 一条提示即可
                     // （§8.1：回调 token 那条路有"最多 2 次更新"限制，能不用就不用）。
+                    if !session_belongs_to_chat(http, &ev.chat_id, &session_id)? {
+                        reply(&ev.message_id, "该会话不属于当前私聊，无法查看。");
+                        return Ok(());
+                    }
                     let text = match webui_hint(http, &session_id) {
                         Ok(t) => t,
                         Err(e) => format!("暂时拿不到 WebUI 地址：{e}\n（会话 id：{session_id}）"),
@@ -1322,6 +1332,10 @@ fn handle_card_line(http: &Arc<Http>, line: &str, allowed_users: &[String]) -> R
                 crate::card::CardAction::Retry { session_id } => {
                     // D-4b：**复用主链路** —— 把重跑当成"用户又问了一遍"。
                     // 事件用回调里的 id 合成（白名单已在回调入口判过，故这里不会再被拒）。
+                    if !session_belongs_to_chat(http, &ev.chat_id, &session_id)? {
+                        reply(&ev.message_id, "该会话不属于当前私聊，无法重跑。");
+                        return Ok(());
+                    }
                     let session = http.get(&format!("/api/chat/sessions/{session_id}?origin=lark"))?;
                     let messages: Vec<Value> = session
                         .get("messages")
@@ -1443,6 +1457,10 @@ fn handle_card_line(http: &Arc<Http>, line: &str, allowed_users: &[String]) -> R
                 crate::card::CardAction::Stop { session_id } => {
                     // 与 `/stop` 同一条实现：按会话取消在途生成。
                     // 这条路径走**卡片回调线程**，与正在流式生成的线程并行 —— 因此按钮真能"打断"。
+                    if !session_belongs_to_chat(http, &ev.chat_id, &session_id)? {
+                        reply(&ev.message_id, "该会话不属于当前私聊，无法中止。");
+                        return Ok(());
+                    }
                     let synth = LarkMessageEvent {
                         event_type: "im.message.receive_v1".to_string(),
                         message_id: ev.message_id.clone(),
