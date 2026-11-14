@@ -2757,7 +2757,7 @@ mod clear_index_tables_tests {
             .unwrap();
         crate::db::tracker::upsert_summary(&conn, &id, "summary").unwrap();
 
-        clear_index_tables(&conn);
+        let _ = clear_index_tables(&conn);
 
         assert_eq!(
             crate::db::tracker::get_files_by_dir(&conn, &d.id)

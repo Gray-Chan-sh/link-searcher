@@ -871,6 +871,8 @@ pub fn parse_card_action(ev: &CardActionEvent) -> Option<CardAction> {
 /// 按钮的 `action_value` 构造器（**发送侧与解析侧必须成对**，故放同一个文件）。
 ///
 /// 保留成函数而不是散落的字面量：两边一旦漂移，测试里的往返（round-trip）断言会立刻红。
+/// 只在测试中用到，生产代码直接调用 [`action_payload`] 构建对象。
+#[cfg(test)]
 pub fn action_value(action: &str, session_id: &str) -> String {
     action_payload(action, session_id).to_string()
 }

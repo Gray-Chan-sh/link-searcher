@@ -107,10 +107,6 @@ impl MenuMemory {
         items.get(&index).cloned()
     }
 
-    /// 清掉某个私聊的记忆（例如它刚被 `/new` 打破上下文）。
-    pub fn forget(&mut self, chat_id: &str) {
-        self.entries.remove(chat_id);
-    }
     /// 过期清理 + 容量上限（超限丢最旧的）。
     fn prune(&mut self, now: i64) {
         self.entries.retain(|_, (expires_at, _)| now < *expires_at);
@@ -206,14 +202,4 @@ mod tests {
         assert_eq!(mem.resolve("oc_1", 0, 1), None);
     }
 
-    #[test]
-    fn forget_wins_over_remember() {
-        let mut mem = MenuMemory::new();
-        let mut items = HashMap::new();
-        items.insert(1usize, MenuAction::Switch("s".into()));
-        items.insert(2usize, MenuAction::Switch("s2".into()));
-        mem.remember("oc_1", 0, items);
-        mem.forget("oc_1");
-        assert_eq!(mem.resolve("oc_1", 0, 1), None);
-    }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { DirEntry } from '../../api/files.ts'
+import type { DirEntry } from '../../../api/files'
 import {
   breadcrumbs,
   canGoUp,
@@ -16,7 +16,7 @@ import {
   rootFor,
   sortEntries,
   totalSize,
-} from '../folderViewUtils.ts'
+} from '../folderViewUtils'
 
 function entry(partial: Partial<DirEntry> & { name: string }): DirEntry {
   return {

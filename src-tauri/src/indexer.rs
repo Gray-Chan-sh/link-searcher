@@ -333,19 +333,19 @@ impl IndexerService {
                 &ocr_lang,
                 ocr_engine.clone(),
             ) {
-                Ok((t, meta)) if t.len() > 10 => (t, meta),
+                Ok((t, meta)) if t.chars().count() > 10 => (t, meta),
                 Ok((t, meta)) => {
+                    let short_chars = t.chars().count();
                     if file_ext.eq_ignore_ascii_case("pdf") {
                         // A PDF that yields almost no text is not a normal state —
                         // surface it (quality flags will mark it LowPrintable/LowDensity)
                         // instead of silently accepting an empty body.
                         log::warn!(
-                            "[INDEX] PDF text short ({} chars) — 可能未成功恢复正文 (file: {file_name})",
-                            t.len()
+                            "[INDEX] PDF text short ({short_chars} chars) — 可能未成功恢复正文 (file: {file_name})"
                         );
                         (t, meta)
                     } else {
-                        log::info!("[INDEX] 提取内容过短 ({}), 尝试 OCR 回退", t.len());
+                        log::info!("[INDEX] 提取内容过短 ({short_chars}), 尝试 OCR 回退");
                         match crate::extractor::ocr::ocr_image(
                             &job.file_path,
                             &ocr_lang,
@@ -578,7 +578,6 @@ impl IndexerService {
         let mut results: Vec<BatchResult> = Vec::with_capacity(total as usize);
         let mut success_count = 0u64;
         let mut error_count = 0u64;
-        let total_bytes: u64 = 0;
         let mut done = 0u64;
 
         for chunk in jobs.chunks(CHUNK) {
@@ -754,7 +753,7 @@ impl IndexerService {
                 done,
                 chunk_total,
                 error_count,
-                total_bytes as f64 / 1_048_576.0,
+                retained_text_mb,
                 chunk_elapsed,
                 chunk_total as f64 / chunk_elapsed.max(0.001),
             );

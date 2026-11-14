@@ -212,8 +212,8 @@ export default function AiChat() {
         setActiveId(id)
         setActiveSession(session)
         refreshList()
-      }).catch(() => {})
-    }).catch(() => {})
+      }).catch(e => console.warn('[AiChat] save pending-path session failed:', e))
+    }).catch(e => console.warn('[AiChat] create pending-path session failed:', e))
   }, [setSuppressAutoCreate])
 
   // 加载目录树（懒加载：只加载根层，展开时按需加载子目录）
@@ -226,9 +226,9 @@ export default function AiChat() {
       dirs.forEach(d => {
         getDirChildren(d.path).then(items => {
           setDirTrees(prev => prev.map(x => x.id === d.id ? { ...x, root: items } : x))
-        }).catch(() => {})
+        }).catch(e => console.warn('[AiChat] load dir children failed:', e))
       })
-    }).catch(() => {})
+    }).catch(e => console.warn('[AiChat] list dirs failed:', e))
   }, [])
 
   const handleTreeClick = useCallback((path: string) => {
@@ -243,7 +243,7 @@ export default function AiChat() {
     if (q.length < minLen) { setSearchResults([]); return }
     setSearching(true)
     const timer = setTimeout(() => {
-      searchTreePrune(q).then(setSearchResults).catch(() => {})
+      searchTreePrune(q).then(setSearchResults).catch(e => console.warn('[AiChat] search tree prune failed:', e))
       setSearching(false)
     }, 500)
     return () => clearTimeout(timer)
@@ -328,7 +328,7 @@ export default function AiChat() {
         setActiveId(id)
         setActiveSession({ id, title: '', created_at: 0, updated_at: 0, messages: [], source_ids: [], source_files: [], strict_docs: true, full_recall: false })
         refreshList()
-      }).catch(() => {})
+      }).catch(e => console.warn('[AiChat] create session failed:', e))
     } else {
       const latest = sessions[0]!.id
       loadSession(latest)

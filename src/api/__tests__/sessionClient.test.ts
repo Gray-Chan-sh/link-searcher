@@ -68,7 +68,9 @@ describe('web session HTTP 映射', () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, { active: false }))
     await invoke('web_session_status')
     expect(fetchSpy).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchSpy.mock.calls[0]
+    const call = fetchSpy.mock.calls[0] as [string, RequestInit] | undefined
+    expect(call).toBeDefined()
+    const [url, init] = call!
     expect(url).toBe('https://ls.test/api/session')
     expect((init as RequestInit).method).toBe('GET')
   })
@@ -76,7 +78,7 @@ describe('web session HTTP 映射', () => {
   it('web_session_ping 映射到 POST /api/session/ping', async () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, { active: true }))
     await invoke('web_session_ping')
-    const [url, init] = fetchSpy.mock.calls[0]
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
     expect(url).toBe('https://ls.test/api/session/ping')
     expect((init as RequestInit).method).toBe('POST')
   })
@@ -84,7 +86,7 @@ describe('web session HTTP 映射', () => {
   it('web_session_logout 映射到 POST /api/session/logout', async () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, { status: 'logged_out' }))
     await invoke('web_session_logout')
-    const [url, init] = fetchSpy.mock.calls[0]
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
     expect(url).toBe('https://ls.test/api/session/logout')
     expect((init as RequestInit).method).toBe('POST')
   })
@@ -92,7 +94,7 @@ describe('web session HTTP 映射', () => {
   it('请求带上当前 Bearer token', async () => {
     fetchSpy.mockResolvedValue(jsonResponse(200, {}))
     await invoke('web_session_status')
-    const [, init] = fetchSpy.mock.calls[0]
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
     const headers = (init as RequestInit).headers as Record<string, string>
     expect(headers.Authorization).toBe('Bearer tok-123')
   })

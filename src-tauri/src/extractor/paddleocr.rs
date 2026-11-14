@@ -250,18 +250,19 @@ fn dict_with_space_token(dict_path: &Path) -> Result<PathBuf, String> {
     content.push(' ');
     content.push('\n');
 
-    // 输出文件名必须**随输入字典而变**：此前只按 pid 命名，于是任何两个字典
-    // （真实模型字典 / 测试字典，或将来多模型并存）都会写同一个文件、互相覆盖 ——
-    // 实测会让并发的单测随机读到别人的内容而偶发失败。
+    // 输出文件名必须**随输入字典内容而变**：此前只按 pid 命名，每次进程启动
+    // 都产生新临时文件且从不清理，长期堆积 %TEMP%。改为内容哈希 + 去掉 pid，
+    // 同一字典复用同一个缓存文件，避免无限增殖。
     let mut hasher = md5::Md5::new();
-    hasher.update(dict_path.to_string_lossy().as_bytes());
+    hasher.update(content.as_bytes());
     let tag = format!("{:x}", hasher.finalize());
     let out = std::env::temp_dir().join(format!(
-        "ls_ppocrv5_dict_space_{}_{}.txt",
-        std::process::id(),
-        &tag[..12.min(tag.len())]
+        "ls_ppocrv5_dict_space_{}.txt",
+        &tag[..16.min(tag.len())]
     ));
-    std::fs::write(&out, content).map_err(|e| format!("写入 OCR 字典缓存失败: {e}"))?;
+    if !out.is_file() {
+        std::fs::write(&out, content).map_err(|e| format!("写入 OCR 字典缓存失败: {e}"))?;
+    }
     Ok(out)
 }
 

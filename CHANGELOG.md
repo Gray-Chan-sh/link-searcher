@@ -1,3 +1,31 @@
+## 2026-11-14（第一百零一轮）：Phase 3 代码规范清理、可观测性与工程门禁（不升版本）
+
+> 按 `REVIEW_FINAL.md` Phase 3 清单逐项清理僵尸代码、消除热路径正则重编译、治理前端空 catch、
+> 补齐 TypeScript 测试类型检查与 CI 门禁，并修复局部可观测性缺陷。
+
+- **清理僵尸代码**：删除 `commands/ai/session.rs` 中已被 `commands/ai.rs` 替代的 9 个旧版同步
+  Tauri 命令包装器；移除 `lark-bot` 中未在生产使用的 `action_value` 构造器（保留测试用）与
+  `Menu::forget` 方法及对应测试，实现 `cargo check --workspace` 0 warning
+  (`src-tauri/src/commands/ai/session.rs`, `lark-bot/src/card.rs`, `lark-bot/src/menu.rs`)。
+- **热路径正则静态化**：`commands/ai/cite.rs` 与 `verify.rs` 中将每次调用时 `Regex::new(...).unwrap()`
+  的 8 处正则改为 `std::sync::LazyLock<Regex>` 静态缓存，消除运行时编译开销与潜在 panic；
+  顺带修复 `verify.rs` `normalize_for_match` 中重复全角逗号导致的 `unreachable pattern` 警告。
+- **前端空 catch 与竞态治理**：`AiChat.tsx` / `ChatPanel.tsx` 中关键写操作（保存会话、创建会话、
+  取消 AI、目录加载、树搜索）的空 `.catch(() => {})` 改为 `console.warn`；`streamStore.ts`
+  的 `persistDone` 在异步落库前再次检查是否已有面板订阅，避免切页期间 store 与重新挂载的
+  面板重复写同一条会话。
+- **补齐 TS 测试类型检查与 CI**：新增 `tsconfig.test.json` 将 `src/**/__tests__` 纳入
+  `npx tsc -b`；修正 `folderViewUtils.test.ts` 的相对 import 路径与 `sessionClient.test.ts`
+  的 `fetchSpy.mock.calls` 类型；移除 `test_pdf_ocr.rs` 中硬编码的 `/Users/gray/...` 路径，
+  改为读 `LS_TEST_PDF` 环境变量；新增 `.github/workflows/ci.yml` 在 PR/Push 时自动执行
+  `tsc -b`、`vitest run`、`oxlint`、`cargo check --workspace`、`cargo test --workspace` 与
+  `semgrep --severity ERROR`。
+- **可观测性与计数修正**：`indexer.rs` 短文本阈值由字节长度 `.len() > 10` 改为字符数
+  `.chars().count() > 10`；修正 `batch_index` 块日志中 `total_bytes` 始终为 0 的问题，
+  改用本块实际驻留文本量 `retained_text_mb`；`scanner/mod.rs` 文件计数阶段的 walk 错误由
+  静默丢弃改为 `log::warn`；`paddleocr.rs` 字典缓存文件名改为内容哈希且去掉 pid，避免
+  `%TEMP%` 无限增殖。
+
 ## 2026-11-14（第一百轮）：Phase 2 P1 架构解耦、一致性事务与性能重构（不升版本）
 
 > 按 `REVIEW_FINAL.md` Phase 2 P1 清单修复索引重建原子性、Web/桌面双端行为分叉、

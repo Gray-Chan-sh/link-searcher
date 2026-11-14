@@ -92,6 +92,11 @@ async function persistDone(sessionId: string, e: AiDonePayload): Promise<boolean
   try {
     const cur = await loadChatSession(sessionId)
     if (!cur) return false
+    // 异步落库期间面板可能重新挂载并订阅；若已有订阅者，
+    // 交给面板即时消费，避免双方同时写同一条会话导致重复追加。
+    if ((listeners.get(sessionId)?.size ?? 0) > 0) {
+      return false
+    }
     await saveChatSession(buildSessionFromDone(cur, e, translate))
     return true
   } catch (err) {

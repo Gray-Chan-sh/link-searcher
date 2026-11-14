@@ -2,10 +2,8 @@
 //! and AI event serialization.
 
 use serde::Serialize;
-use tauri::State;
 
 use super::{ChatMessage, EvidenceItem, RetrievalCtx, truncate_text};
-use crate::state::AppState;
 pub fn chat_history_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("chat_history.json")
 }
@@ -318,25 +316,6 @@ pub fn list_chat_sessions_filtered(
         .collect()
 }
 
-/// List chat sessions for one end, newest first. Unknown origin values error out
-/// instead of silently falling back (a fallback would mislabel someone's sessions).
-pub fn list_chat_sessions(
-    state: State<'_, AppState>,
-    origin: Option<String>,
-) -> Result<Vec<ChatSessionMeta>, String> {
-    let origin = parse_origin(origin.as_deref())?;
-    Ok(list_chat_sessions_filtered(&state.data_dir, origin.as_deref()))
-}
-
-/// Create a new empty session **for one end**. Returns its id.
-pub fn create_chat_session(
-    state: State<'_, AppState>,
-    origin: Option<String>,
-) -> Result<String, String> {
-    let origin = parse_origin(origin.as_deref())?.unwrap_or_else(|| ORIGIN_UI.to_string());
-    create_chat_session_impl(&state.data_dir, &origin)
-}
-
 pub fn create_chat_session_impl(data_dir: &std::path::Path, origin: &str) -> Result<String, String> {
     let now = now_ts();
     let session = ChatSession {
@@ -381,17 +360,6 @@ pub fn create_chat_session_impl(data_dir: &std::path::Path, origin: &str) -> Res
         Ok(())
     })?;
     Ok(id)
-}
-
-/// Delete a session by id. `origin = Some(...)` restricts deletion to that end
-/// (跨来源端删除会被拒绝)；`None` ＝ 内部/统一管理，不受限。
-pub fn delete_chat_session(
-    state: State<'_, AppState>,
-    id: String,
-    origin: Option<String>,
-) -> Result<(), String> {
-    let origin = parse_origin(origin.as_deref())?;
-    delete_chat_session_impl(&state.data_dir, id, origin.as_deref())
 }
 
 pub fn delete_chat_session_impl(
@@ -471,27 +439,6 @@ pub fn rename_chat_session_impl(
     Ok(saved)
 }
 
-/// Load a full session by id. Returns None if not found **or not owned by `origin`**.
-pub fn load_chat_session(
-    state: State<'_, AppState>,
-    id: String,
-    origin: Option<String>,
-) -> Result<Option<ChatSession>, String> {
-    let origin = parse_origin(origin.as_deref())?;
-    Ok(find_chat_session(&state.data_dir, &id, origin.as_deref()))
-}
-
-/// Save (create or update) a session. If the session is new or has no title,
-/// derives a title from the first user message.
-pub fn save_chat_session(
-    state: State<'_, AppState>,
-    session: ChatSession,
-    origin: Option<String>,
-) -> Result<(), String> {
-    let origin = parse_origin(origin.as_deref())?;
-    save_chat_session_impl(&state.data_dir, session, origin.as_deref())
-}
-
 pub fn save_chat_session_impl(
     data_dir: &std::path::Path,
     session: ChatSession,
@@ -563,19 +510,6 @@ fn fmt_evidence_item(e: &EvidenceItem, index: usize) -> String {
         out.push_str(&format!("\n    ↳ 片段: {}", truncate_text(&e.snippet, 120)));
     }
     out
-}
-
-/// Export a session as Markdown text (chat transcript with full traceability:
-/// per-turn references, retrieval evidence, strict/focus mode, timestamps).
-/// `selected_turns`（1-based turn_index）为 None 时导出全部轮次。
-pub fn export_chat_session(
-    state: State<'_, AppState>,
-    id: String,
-    turns: Option<Vec<usize>>,
-    origin: Option<String>,
-) -> Result<String, String> {
-    let origin = parse_origin(origin.as_deref())?;
-    export_chat_session_impl(&state.data_dir, &id, turns.as_deref(), origin.as_deref())
 }
 
 pub fn export_chat_session_impl(
@@ -733,25 +667,6 @@ struct TurnExport {
     /// 结构化事件，来自 ai_events 表；旧会话无记录时省略该键）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     log: Vec<AiEventJson>,
-}
-
-/// 导出会话为 JSON（分析友好）：空范围轮次 scope=[] ，无回答轮次 answer=null。
-/// 每轮附带 `log` 段（ai_events 表中的结构化管线事件，需传 DB pool；为
-/// None 时省略 log 段，便于无 DB 的纯历史导出场景）。
-pub fn export_chat_session_json(
-    state: State<'_, AppState>,
-    id: String,
-    turns: Option<Vec<usize>>,
-    origin: Option<String>,
-) -> Result<String, String> {
-    let origin = parse_origin(origin.as_deref())?;
-    export_chat_session_json_impl(
-        &state.data_dir,
-        &id,
-        Some(&state.db),
-        turns.as_deref(),
-        origin.as_deref(),
-    )
 }
 
 pub fn export_chat_session_json_impl(
@@ -943,27 +858,6 @@ pub(super) fn assign_material_no(order: &mut Vec<String>, id: &str) -> usize {
     }
     order.push(id.to_string());
     order.len()
-}
-
-pub fn get_ai_events(
-    state: State<'_, AppState>,
-    session_id: String,
-) -> Result<Vec<AiEventJson>, String> {
-    let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
-    let events = crate::db::ai_events::get_session_events(&conn, &session_id)
-        .map_err(|e| format!("{e}"))?;
-    Ok(events.iter().map(ai_event_to_json).collect())
-}
-
-pub fn get_turn_ai_events(
-    state: State<'_, AppState>,
-    session_id: String,
-    turn_number: usize,
-) -> Result<Vec<AiEventJson>, String> {
-    let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
-    let events = crate::db::ai_events::get_turn_events(&conn, &session_id, turn_number)
-        .map_err(|e| format!("{e}"))?;
-    Ok(events.iter().map(ai_event_to_json).collect())
 }
 
 #[cfg(test)]

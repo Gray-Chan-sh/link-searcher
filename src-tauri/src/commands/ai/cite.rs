@@ -1,7 +1,18 @@
 //! Citation post-processing: supplement, sanitize and merge `[N]` markers in
 //! LLM answers based on the evidence materials provided this turn.
 
+use std::sync::LazyLock;
+
 use super::EvidenceItem;
+
+static CODE_BLOCK_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"```[\s\S]*?```").expect("code block regex is valid"));
+static SENT_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"[^。！？!?\n]*[。！？!?]").expect("sentence regex is valid"));
+static HAS_CITE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\[\d+\]").expect("has cite regex is valid"));
+static CITE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\[(\d+)\]").expect("cite regex is valid"));
 
 /// Post-process LLM response: supplement [N] citations for sentences that
 /// match evidence snippets but weren't tagged by the LLM.
@@ -18,9 +29,8 @@ pub fn auto_cite(answer: &str, evidence: &[EvidenceItem]) -> String {
         return answer.to_string();
     }
 
-    let code_block_re = regex::Regex::new(r"```[\s\S]*?```").unwrap();
     let mut placeholders: Vec<String> = Vec::new();
-    let protected = code_block_re.replace_all(answer, |caps: &regex::Captures| {
+    let protected = CODE_BLOCK_RE.replace_all(answer, |caps: &regex::Captures| {
         let idx = placeholders.len();
         placeholders.push(caps[0].to_string());
         format!("\x00CODE{idx}\x00")
@@ -31,14 +41,12 @@ pub fn auto_cite(answer: &str, evidence: &[EvidenceItem]) -> String {
         (no, e.snippet.as_str())
     }).collect();
 
-    let sent_re = regex::Regex::new(r"[^。！？!?\n]*[。！？!?]").unwrap();
     // 已有引用的句子直接跳过，不再追加 [N]（避免 [3][1] 重叠）
-    let has_cite_re = regex::Regex::new(r"\[\d+\]").unwrap();
     let mut result = String::with_capacity(protected.len() + 64);
     let mut last_end = 0;
     let mut prev_cite: Option<usize> = None;
 
-    for m in sent_re.find_iter(&protected) {
+    for m in SENT_RE.find_iter(&protected) {
         let sent = m.as_str();
         let trimmed = sent.trim();
 
@@ -47,7 +55,7 @@ pub fn auto_cite(answer: &str, evidence: &[EvidenceItem]) -> String {
 
         last_end = m.end();
 
-        if trimmed.is_empty() || trimmed.starts_with("\x00CODE") || has_cite_re.is_match(trimmed) {
+        if trimmed.is_empty() || trimmed.starts_with("\x00CODE") || HAS_CITE_RE.is_match(trimmed) {
             prev_cite = None;
             continue;
         }
@@ -90,8 +98,7 @@ pub fn sanitize_citations(answer: &str, evidence_len: usize) -> String {
     if evidence_len == 0 || answer.trim().is_empty() {
         return answer.to_string();
     }
-    let cite_re = regex::Regex::new(r"\[(\d+)\]").unwrap();
-    cite_re
+    CITE_RE
         .replace_all(answer, |caps: &regex::Captures| {
             let n: usize = caps[1].parse().unwrap_or(0);
             if (1..=evidence_len).contains(&n) {
@@ -110,10 +117,9 @@ pub(crate) fn citation_stats(
     answer: &str,
     valid: &std::collections::BTreeSet<usize>,
 ) -> (usize, usize) {
-    let cite_re = regex::Regex::new(r"\[(\d+)\]").unwrap();
     let mut total = 0usize;
     let mut invalid = 0usize;
-    for caps in cite_re.captures_iter(answer) {
+    for caps in CITE_RE.captures_iter(answer) {
         total += 1;
         let n = caps[1].parse::<usize>().unwrap_or(0);
         if !valid.contains(&n) {
@@ -129,8 +135,7 @@ pub fn sanitize_citations_set(answer: &str, valid: &std::collections::BTreeSet<u
     if valid.is_empty() || answer.trim().is_empty() {
         return answer.to_string();
     }
-    let cite_re = regex::Regex::new(r"\[(\d+)\]").unwrap();
-    cite_re
+    CITE_RE
         .replace_all(answer, |caps: &regex::Captures| {
             let n: usize = caps[1].parse().unwrap_or(0);
             if valid.contains(&n) {

@@ -177,7 +177,7 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
 
   const handleCancel = useCallback(async () => {
     if (!loading) return
-    cancelAiRequest(session?.id).catch(() => {})
+    cancelAiRequest(session?.id).catch(e => console.warn('[ChatPanel] cancel request failed:', e))
     if (session?.id) markStreamEnded(session.id)
     latestReqIdRef.current += 1
     sendingRef.current = false

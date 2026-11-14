@@ -362,18 +362,23 @@ fn char_slice(s: &str, start: usize, end: usize) -> &str {
 
 // ── 陈述抽取 ────────────────────────────────────────────────────────────
 
+use std::sync::LazyLock;
+
+static CITE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\[(\d+)\]").expect("cite regex is valid"));
+static CHUNK_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"[^。！？!?\n]+").expect("chunk regex is valid"));
+
 /// 从答案里抽出所有**带引用**的句子/表格行。
 pub fn extract_claims(answer: &str) -> Vec<Claim> {
-    let cite_re = regex::Regex::new(r"\[(\d+)\]").unwrap();
-    let chunk_re = regex::Regex::new(r"[^。！？!?\n]+").unwrap();
     let mut out: Vec<Claim> = Vec::new();
-    for m in chunk_re.find_iter(answer) {
+    for m in CHUNK_RE.find_iter(answer) {
         let sentence = m.as_str().trim();
         // 纯 markdown 分隔行（|---|）没有信息量
         if sentence.is_empty() || sentence.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
             continue;
         }
-        let mut cites: Vec<usize> = cite_re
+        let mut cites: Vec<usize> = CITE_RE
             .captures_iter(sentence)
             .filter_map(|c| c.get(1))
             .filter_map(|g| g.as_str().parse::<usize>().ok())
@@ -384,7 +389,7 @@ pub fn extract_claims(answer: &str) -> Vec<Claim> {
         cites.sort_unstable();
         cites.dedup();
         // 引用编号本身是数字，抽取数值前必须先剥掉，否则 `[35]` 会被当成年份。
-        let body = cite_re.replace_all(sentence, " ");
+        let body = CITE_RE.replace_all(sentence, " ");
         let values = extract_values(&body);
         out.push(Claim {
             id: out.len() + 1,
@@ -449,7 +454,7 @@ pub fn normalize_for_match(s: &str) -> String {
         .filter(|c| {
             !matches!(
                 c,
-                '年' | '月' | '日' | '-' | '/' | '.' | ' ' | '\t' | '，' | ',' | '\u{FF0C}' | '\u{3001}'
+                '年' | '月' | '日' | '-' | '/' | '.' | ' ' | '\t' | '，' | ',' | '\u{3001}'
             )
         })
         .collect()

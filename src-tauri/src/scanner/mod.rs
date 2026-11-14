@@ -275,7 +275,13 @@ impl Scanner {
                     .follow_links(false)
                     .into_iter()
                     .filter_entry(|e| !is_excluded(e.path(), &excl))
-                    .filter_map(|e| e.ok())
+                    .filter_map(|e| match e {
+                        Ok(e) => Some(e),
+                        Err(err) => {
+                            log::warn!("[SCAN] walk entry error during count: {err}");
+                            None
+                        }
+                    })
                     .filter(|e| e.file_type().is_file())
                     .filter(|e| extension_allowed(e.path(), &exts))
                     .count() as u64;
