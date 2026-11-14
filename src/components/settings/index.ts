@@ -1,4 +1,5 @@
-export { Section, TextField, SelectField, NumberField, TextareaField, ToggleField, UsageSelect, RowAction, maskApiKey, filterGuide, formatSize } from './SettingsFields'
+export { Section, TextField, SelectField, NumberField, TextareaField, ToggleField, UsageSelect, RowAction } from './SettingsFields'
+export { maskApiKey, filterGuide, formatSize } from './settingsUtils'
 export { GeneralTab } from './GeneralTab'
 export { DocsTab } from './DocsTab'
 export { IndexTab } from './IndexTab'

@@ -82,7 +82,7 @@ useEffect(() => {
 
 useEffect(() => {
   saveToSessionStorage('ls_search_state', state)
-}, [state.query, state.page, state.total, state.tookMs, state.hits, state.status])
+}, [state])
 
 useEffect(() => {
   saveToSessionStorage(SS_SEARCH_SORT, sortField)

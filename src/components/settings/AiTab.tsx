@@ -2,7 +2,8 @@ import { useI18n } from '../../i18n'
 import { PlusIcon } from '../../icons'
 import type { ConfigInfo, ModelType, ProviderInfo } from '../../api/config'
 import type { AiCapabilities } from '../../api/files'
-import { Section, UsageSelect, RowAction, maskApiKey } from './SettingsFields'
+import { Section, UsageSelect, RowAction } from './SettingsFields'
+import { maskApiKey } from './settingsUtils'
 
 /** 结果行的网关名。后端 `kind`：embedding / llm / rerank（error 只在 IPC 抛错时出现）。 */
 function gatewayLabel(kind: string, t: (key: string, params?: Record<string, string | number>) => string): string {

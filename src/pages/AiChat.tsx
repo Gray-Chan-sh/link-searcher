@@ -214,7 +214,7 @@ export default function AiChat() {
         refreshList()
       }).catch(e => console.warn('[AiChat] save pending-path session failed:', e))
     }).catch(e => console.warn('[AiChat] create pending-path session failed:', e))
-  }, [setSuppressAutoCreate])
+  }, [setSuppressAutoCreate, refreshList])
 
   // 加载目录树（懒加载：只加载根层，展开时按需加载子目录）
   useEffect(() => {

@@ -4,7 +4,7 @@ import { confirm } from '../utils/platform'
 import { addProvider, deleteProvider, getConfig, previewEmbeddingSwitch, refreshProviderModels, setActiveModel, testProvider, updateConfig, type ConfigInfo, type ModelType, type ProviderInfo } from '../api/config'
 import { rebuildEmbeddings } from '../api/index'
 import { aiCapabilities, testAiGateway, type AiCapabilities, type GatewayTestPayload } from '../api/files'
-import { maskApiKey } from '../components/settings/SettingsFields'
+import { maskApiKey } from '../components/settings/settingsUtils'
 import type { SwitchPrompt } from '../components/settings/EmbeddingSwitchDialog'
 
 /** `uuid:bge-m3` / `local:bge-m3` → `bge-m3`（对话框里不展示 provider uuid）。 */

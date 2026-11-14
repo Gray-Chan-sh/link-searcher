@@ -1,7 +1,8 @@
 import { useI18n } from '../../i18n'
 import { LoadingSpinner } from '../../icons'
 import type { OcrEngineStatus, OcrTestResult } from '../../api/settings'
-import { Section, SelectField, NumberField, ToggleField, filterGuide } from './SettingsFields'
+import { Section, SelectField, NumberField, ToggleField } from './SettingsFields'
+import { filterGuide } from './settingsUtils'
 
 const OCR_LANGS = [
   { value: 'eng', label: 'English' },

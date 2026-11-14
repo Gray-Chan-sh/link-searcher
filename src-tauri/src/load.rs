@@ -414,10 +414,10 @@ impl Gate {
 
     fn apply(&self, level: Level, settings: &LoadSettings) {
         let limits = settings.limits_for(level);
-        self.level.store(level as u8, Ordering::Relaxed);
-        self.page_window.store(limits.page_window, Ordering::Relaxed);
-        self.ocr_max.store(limits.ocr_permits, Ordering::Relaxed);
-        self.doc_max.store(limits.doc_permits, Ordering::Relaxed);
+        self.level.store(level as u8, Ordering::Release);
+        self.page_window.store(limits.page_window, Ordering::Release);
+        self.ocr_max.store(limits.ocr_permits, Ordering::Release);
+        self.doc_max.store(limits.doc_permits, Ordering::Release);
         // Wake anyone parked in `acquire` so a change is felt immediately.
         let _guard = self.lock.lock();
         self.cv.notify_all();
@@ -433,8 +433,8 @@ impl Gate {
         let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let max = match kind {
-                Kind::Ocr => self.ocr_max.load(Ordering::Relaxed),
-                Kind::Doc => self.doc_max.load(Ordering::Relaxed),
+                Kind::Ocr => self.ocr_max.load(Ordering::Acquire),
+                Kind::Doc => self.doc_max.load(Ordering::Acquire),
             };
             let in_use = match kind {
                 Kind::Ocr => &self.ocr_in_use,
@@ -442,12 +442,12 @@ impl Gate {
             };
             // `max == 0` means either "Paused" (OCR permits) or "unlimited"
             // (document permits at Normal) — tell them apart by level.
-            let paused = Level::from_u8(self.level.load(Ordering::Relaxed)) == Level::Paused;
+            let paused = Level::from_u8(self.level.load(Ordering::Acquire)) == Level::Paused;
             if max == 0 && !paused {
                 return Permit { gate: self, kind, forced: false };
             }
-            if max > 0 && in_use.load(Ordering::Relaxed) < max {
-                in_use.fetch_add(1, Ordering::Relaxed);
+            if max > 0 && in_use.load(Ordering::Acquire) < max {
+                in_use.fetch_add(1, Ordering::AcqRel);
                 return Permit { gate: self, kind, forced: false };
             }
             // 等太久必须放行：阻塞式闸门曾把一个"卡住的文档"放大成整条流水线停摆
@@ -459,9 +459,9 @@ impl Gate {
             // 一起放行，就把"被卡住"放大成"打爆内存"。所以只留 `MAX_FORCED_PERMITS`
             // 个逃生位，其余继续等（许可证归还时 `notify_all` 会唤醒他们）。
             if Instant::now() >= deadline {
-                let forced_now = self.forced.fetch_add(1, Ordering::Relaxed);
+                let forced_now = self.forced.fetch_add(1, Ordering::AcqRel);
                 if forced_now < MAX_FORCED_PERMITS {
-                    in_use.fetch_add(1, Ordering::Relaxed);
+                    in_use.fetch_add(1, Ordering::AcqRel);
                     log::warn!(
                         "[LOAD] 并发闸门等待超过 {}ms → 强制放行（{:?}，强制许可 {}/{}；防止死锁）",
                         wait.as_millis(),
@@ -471,7 +471,7 @@ impl Gate {
                     );
                     return Permit { gate: self, kind, forced: true };
                 }
-                self.forced.fetch_sub(1, Ordering::Relaxed);
+                self.forced.fetch_sub(1, Ordering::AcqRel);
                 log::error!(
                     "[LOAD] 并发闸门等待超过 {}ms，但强制放行已达上限 {}（{:?}）→ 继续等待；疑似有许可长期未归还",
                     wait.as_millis(),
@@ -504,9 +504,9 @@ impl Drop for Permit<'_> {
             Kind::Ocr => &self.gate.ocr_in_use,
             Kind::Doc => &self.gate.doc_in_use,
         };
-        slot.fetch_sub(1, Ordering::Relaxed);
+        slot.fetch_sub(1, Ordering::AcqRel);
         if self.forced {
-            self.gate.forced.fetch_sub(1, Ordering::Relaxed);
+            self.gate.forced.fetch_sub(1, Ordering::AcqRel);
         }
         let _guard = self.gate.lock.lock();
         self.gate.cv.notify_all();
@@ -523,7 +523,7 @@ pub fn page_window() -> usize {
     if let Some(l) = forced_level() {
         return LoadSettings::default().limits_for(l).page_window;
     }
-    gate().page_window.load(Ordering::Relaxed)
+    gate().page_window.load(Ordering::Acquire)
 }
 
 /// True when memory pressure is high enough that new pages/documents must wait.
@@ -531,23 +531,23 @@ pub fn is_paused() -> bool {
     if let Some(l) = forced_level() {
         return l == Level::Paused;
     }
-    Level::from_u8(gate().level.load(Ordering::Relaxed)) == Level::Paused
+    Level::from_u8(gate().level.load(Ordering::Acquire)) == Level::Paused
 }
 
 pub fn level() -> Level {
     if let Some(l) = forced_level() {
         return l;
     }
-    Level::from_u8(gate().level.load(Ordering::Relaxed))
+    Level::from_u8(gate().level.load(Ordering::Acquire))
 }
 
 /// Current effective limits (for the status API / UI).
 pub fn current_limits() -> Limits {
     let l = gate();
     Limits {
-        page_window: l.page_window.load(Ordering::Relaxed),
-        ocr_permits: l.ocr_max.load(Ordering::Relaxed),
-        doc_permits: l.doc_max.load(Ordering::Relaxed),
+        page_window: l.page_window.load(Ordering::Acquire),
+        ocr_permits: l.ocr_max.load(Ordering::Acquire),
+        doc_permits: l.doc_max.load(Ordering::Acquire),
     }
 }
 
@@ -563,12 +563,12 @@ pub struct PassGuard;
 
 impl Drop for PassGuard {
     fn drop(&mut self) {
-        ACTIVE_PASSES.fetch_sub(1, Ordering::Relaxed);
+        ACTIVE_PASSES.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 pub fn begin_page_pass() -> PassGuard {
-    ACTIVE_PASSES.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_PASSES.fetch_add(1, Ordering::AcqRel);
     PassGuard
 }
 
@@ -587,7 +587,7 @@ pub fn page_window_for_pass() -> usize {
     window_for(
         page_window(),
         ocr_permits_default(),
-        ACTIVE_PASSES.load(Ordering::Relaxed),
+        ACTIVE_PASSES.load(Ordering::Acquire),
     )
 }
 
@@ -611,12 +611,12 @@ pub fn acquire_doc() -> Permit<'static> {
 static PAUSE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 pub fn pause_epoch() -> u64 {
-    PAUSE_EPOCH.load(Ordering::Relaxed)
+    PAUSE_EPOCH.load(Ordering::Acquire)
 }
 
 /// Called by the page dispatcher when it stops because of `Paused`.
 pub fn note_paused_in_pass() {
-    PAUSE_EPOCH.fetch_add(1, Ordering::Relaxed);
+    PAUSE_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 /// True if any page pass was truncated by memory pressure since `epoch0`.
@@ -898,7 +898,7 @@ mod tests {
         let s = settings();
         let g = Gate::new();
         g.apply(Level::Paused, &s);
-        assert_eq!(g.page_window.load(Ordering::Relaxed), 0, "暂停时不派发新页");
+        assert_eq!(g.page_window.load(Ordering::Acquire), 0, "暂停时不派发新页");
 
         std::thread::scope(|scope| {
             let h = scope.spawn(|| {
@@ -922,7 +922,7 @@ mod tests {
         let s = LoadSettings { soft_doc_permits: 2, ..settings() };
         let g = Gate::new();
         g.apply(Level::Soft, &s);
-        assert_eq!(g.doc_max.load(Ordering::Relaxed), 2);
+        assert_eq!(g.doc_max.load(Ordering::Acquire), 2);
 
         std::thread::scope(|scope| {
             let a = g.acquire(Kind::Doc);
@@ -949,7 +949,7 @@ mod tests {
         let s = LoadSettings { soft_doc_permits: 1, ..settings() };
         let g = Gate::new();
         g.apply(Level::Soft, &s);
-        assert_eq!(g.doc_max.load(Ordering::Relaxed), 1, "先确认只剩 1 个正式文档位");
+        assert_eq!(g.doc_max.load(Ordering::Acquire), 1, "先确认只剩 1 个正式文档位");
 
         // 占满唯一的正式许可，再用"等满 50ms"的方式吃掉全部强制位。
         let held = g.acquire_within(Kind::Doc, Duration::from_millis(10));
@@ -957,7 +957,7 @@ mod tests {
             .map(|_| g.acquire_within(Kind::Doc, Duration::from_millis(50)))
             .collect();
         assert_eq!(forced.len(), MAX_FORCED_PERMITS);
-        assert_eq!(g.forced.load(Ordering::Relaxed), MAX_FORCED_PERMITS, "强制位已用满");
+        assert_eq!(g.forced.load(Ordering::Acquire), MAX_FORCED_PERMITS, "强制位已用满");
 
         let gate_ref = &g;
         std::thread::scope(|scope| {
@@ -974,7 +974,7 @@ mod tests {
                 "超过强制放行上限后必须继续等待"
             );
             assert_eq!(
-                g.forced.load(Ordering::Relaxed),
+                g.forced.load(Ordering::Acquire),
                 MAX_FORCED_PERMITS,
                 "等待者不得突破强制放行上限"
             );
@@ -992,11 +992,11 @@ mod tests {
     #[test]
     fn normal_level_does_not_limit_documents() {
         let g = Gate::new(); // 默认即正常档
-        assert_eq!(g.doc_max.load(Ordering::Relaxed), 0, "正常档不限在飞文档");
+        assert_eq!(g.doc_max.load(Ordering::Acquire), 0, "正常档不限在飞文档");
         let _a = g.acquire(Kind::Doc);
         let _b = g.acquire(Kind::Doc);
         let _c = g.acquire(Kind::Doc);
-        assert_eq!(g.page_window.load(Ordering::Relaxed), page_window_default());
+        assert_eq!(g.page_window.load(Ordering::Acquire), page_window_default());
     }
 
     #[test]

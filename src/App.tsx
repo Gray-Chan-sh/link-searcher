@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Routes, Route, NavLink, useNavigate } from 'react-router-dom'
-import { useTheme } from './theme'
+import { useTheme } from './theme/useTheme'
 import { useI18n } from './i18n'
 import { alert, isTauri, getToken, setToken } from './utils/platform'
 import { invoke } from './api/client'

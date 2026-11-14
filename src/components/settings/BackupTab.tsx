@@ -1,7 +1,8 @@
 import { useI18n } from '../../i18n'
 import { LoadingSpinner } from '../../icons'
 import type { BackupStatus, BackupSnapshot, DeadDir, DirMapping, RemapPreview, RestorePlan } from '../../api/backup'
-import { Section, formatSize } from './SettingsFields'
+import { Section } from './SettingsFields'
+import { formatSize } from './settingsUtils'
 import { RestoreMappingDialog } from './RestoreMappingDialog'
 
 interface BackupTabProps {

@@ -1,3 +1,28 @@
+## 2026-11-14（第一百一十二轮）：oxlint 清零与并发闸门内存序加固（不升版本）
+
+> 完成 Phase 3 剩余 `oxlint` 警告与 `load.rs` 原子内存序调整。
+
+- **oxlint 仅剩 warning 全部清零**：将非组件导出拆分到独立文件，避免 Fast Refresh 规则误报。
+  - `src/theme.tsx` 只保留 `ThemeProvider`；新增 `src/theme/ThemeContext.ts` 与
+    `src/theme/useTheme.ts`，`App.tsx` / `Settings.tsx` 改为从 `theme/useTheme` 导入。
+  - `src/i18n/index.tsx` 改为 `src/i18n/I18nProvider.tsx` 仅导出组件；新增
+    `src/i18n/useI18n.ts`、`src/i18n/translate.ts`、`src/i18n/I18nContext.ts`、
+    `src/i18n/types.ts`，并通过 `src/i18n/index.ts` 统一向后兼容导出，`main.tsx`、
+    `ErrorBoundary.tsx`、`streamStore.ts` 及所有组件的原有 `../i18n` 导入无需改动。
+  - `src/components/settings/SettingsFields.tsx` 移除 `maskApiKey`/`filterGuide`/`formatSize`
+    三个工具函数；新增 `src/components/settings/settingsUtils.ts`，
+    `AiTab.tsx` / `BackupTab.tsx` / `IndexTab.tsx` / `useSettingsProviders.ts` 改从
+    `settingsUtils` 导入；`settings/index.ts` 统一 re-export 保持兼容。
+- **修复剩余 `exhaustive-deps` 警告**：`useSearch.ts` 保存状态时直接依赖 `state`；
+  `LogViewer.tsx` 的 `fetchLogs` 补回 `t` 依赖；`AiChat.tsx` 补全新建会话回调依赖；
+  `ChatPanel.tsx` 通过 `sessionRef`/`messagesRef`/`sourceIdsRef`/`patchSessionRef` 及
+  回调 ref 稳定化，消除 `handleSend`/`handleCancel`/pending 清理 effect 对变化状态
+  的过度依赖。
+- **`load.rs` 内存序加固**：将并发闸门 `Gate` 与全局计数器中的 `Ordering::Relaxed`
+  全部替换为 `Acquire`（读共享状态）、`Release`（写共享状态/发布 `PAUSE_EPOCH`）
+  或 `AcqRel`（许可计数 RMW），使档位变化、许可获取/释放与页 pass 计数在多核下
+  具有明确的 happens-before 关系，避免极端竞态下读到陈旧限制或计数。
+
 ## 2026-11-14（第一百零一轮）：Phase 3 代码规范清理、可观测性与工程门禁（不升版本）
 
 > 按 `REVIEW_FINAL.md` Phase 3 清单逐项清理僵尸代码、消除热路径正则重编译、治理前端空 catch、

@@ -64,7 +64,7 @@ export default function LogViewer() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     fetchLogs()

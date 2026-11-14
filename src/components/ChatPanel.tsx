@@ -117,15 +117,31 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
   // 事件回调需要"最新"会话值（组件卸载/会话切换后仍可能收到迟到事件）。
   const sessionRef = useRef(session)
   const messagesRef = useRef<ChatMessage[]>([])
+  const sourceIdsRef = useRef<string[]>([])
 
   const messages = session?.messages ?? []
   messagesRef.current = messages
   const sourceIds = session?.source_ids ?? []
+  sourceIdsRef.current = sourceIds
   const sourceFiles = session?.source_files ?? []
   // loading 由会话持久字段驱动 —— 切页/切会话再切回可恢复"思考中"。
   const pendingStartedAt = session?.pending_started_at ?? null
   const loading = pendingStartedAt != null
   useEffect(() => { sessionRef.current = session }, [session])
+
+  const patchSession = useCallback((patch: Partial<ChatSession>) => {
+    const cur = sessionRef.current ?? session
+    if (cur) onSessionChange({ ...cur, ...patch })
+  }, [session, onSessionChange])
+
+  const onSessionChangeRef = useRef(onSessionChange)
+  const onScopeActionRef = useRef(onScopeAction)
+  const onMentionConsumedRef = useRef(onMentionConsumed)
+  const patchSessionRef = useRef(patchSession)
+  useEffect(() => { onSessionChangeRef.current = onSessionChange }, [onSessionChange])
+  useEffect(() => { onScopeActionRef.current = onScopeAction }, [onScopeAction])
+  useEffect(() => { onMentionConsumedRef.current = onMentionConsumed }, [onMentionConsumed])
+  useEffect(() => { patchSessionRef.current = patchSession }, [patchSession])
 
   // 会话切换/新建后，上一会话的 @mention chips、/命令 condition chips 与输入文本
   // 不得泄漏到新会话（否则新问题会错误引用旧会话材料）。仅在 id 变化时重置。
@@ -153,17 +169,12 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
     onMentionConsumed?.()
   }, [pendingMention, onMentionConsumed, insertMention])
 
-  const patchSession = useCallback((patch: Partial<ChatSession>) => {
-    const cur = sessionRef.current ?? session
-    if (cur) onSessionChange({ ...cur, ...patch })
-  }, [session, onSessionChange])
-
   // 新消息/流式文本增长时跟随滚动（用户上滚则暂停，scrollToBottom 内部判断）
   useEffect(() => {
     scrollToBottom('smooth')
-  }, [messages, loading, streaming?.text])
+  }, [messages.length, loading, streaming?.text, scrollToBottom])
 
-  const errText = (e: unknown) => {
+  const errText = useCallback((e: unknown) => {
     const raw =
       e instanceof Error && e.message
         ? e.message
@@ -173,7 +184,7 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
             ? String((e as { message: unknown }).message)
             : String(e)
     return translateErr(raw, t)
-  }
+  }, [t])
 
   const handleCancel = useCallback(async () => {
     if (!loading) return
@@ -184,14 +195,14 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
     const partialText = streaming && streaming.sessionId === session?.id && streaming.text.trim()
       ? streaming.text + '\n\n⏹ 已取消'
       : '⏹ 已取消'
-    patchSession({
+    patchSessionRef.current({
       pending_query: null,
       pending_started_at: null,
-      messages: [...messages, { role: 'assistant', content: partialText }],
+      messages: [...messagesRef.current, { role: 'assistant', content: partialText }],
     })
     setStreaming(null)
     setProgress(null)
-  }, [loading, patchSession, messages, streaming, session?.id])
+  }, [loading, streaming, session?.id])
 
   // 流式事件由应用级 streamStore 常驻监听（切页不丢事件）；本组件只订阅并渲染。
   useEffect(() => {
@@ -371,7 +382,8 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
   const handleSend = useCallback(async (override?: string, clarifyReply: ClarifyReply | null = null) => {
     if (sendingRef.current) return
     const q = (override ?? input).trim()
-    if (!q || loading || !session) return
+    const curSession = sessionRef.current
+    if (!q || loading || !curSession) return
     sendingRef.current = true
     // 解析 /命令（/ext /date /范围 /模糊），得到 scope + 净化后文本 + 范围动作
     const { scope, cleanText, scopeAction } = parseScope(q)
@@ -392,12 +404,12 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
         if (!scope.mention_dirs.includes(pendingMention)) scope.mention_dirs.push(pendingMention)
       }
       insertMention(pendingMention)
-      onMentionConsumed?.()
+      onMentionConsumedRef.current?.()
     }
     const cleanQ = cleanText || q
     // /范围:全库 或 /范围:目录 —— 交给父组件（AiChat 持有 dirs id 映射）
     if (scopeAction) {
-      onScopeAction?.(scopeAction)
+      onScopeActionRef.current?.(scopeAction)
     }
     setInput('')
     setMentionChips([])
@@ -421,44 +433,45 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
     const searchMsg: ChatMessage = { role: 'user', content: cleanQ }
     const reqId = ++latestReqIdRef.current
     const startedAt = Date.now()
-    const userTurnsCount = messages.filter(m => m.role === 'user').length
+    const curMessages = messagesRef.current
+    const userTurnsCount = curMessages.filter(m => m.role === 'user').length
     // 跨轮累计：本轮 @引用路径并入会话持久范围（父吞子去冗余，直到手动删除）
     const mergedScope = mergeScopePrefixes([
-      ...(session.retrieval_scope ?? []),
+      ...(curSession.retrieval_scope ?? []),
       ...uniqueRefs.map(r => r.path),
     ])
-    patchSession({
-      messages: [...messages, userMsg],
+    patchSessionRef.current({
+      messages: [...curMessages, userMsg],
       pending_query: q,
       pending_started_at: startedAt,
       retrieval_scope: mergedScope,
       // 记录本轮生效的范围快照（跨轮累计合并后），供导出追溯
       per_turn_scopes: [
-        ...(session.per_turn_scopes ?? []),
+        ...(curSession.per_turn_scopes ?? []),
         { turn_index: userTurnsCount, scope: mergedScope },
       ],
     })
-    setStreaming({ sessionId: session.id, text: '', reasoning: '' })
-    markStreamStarted(session.id)
+    setStreaming({ sessionId: curSession.id, text: '', reasoning: '' })
+    markStreamStarted(curSession.id)
 
     try {
       // ponytail: smart_search_stream bypasses scope/semantic/rewrite; always use conversation path
-      await conversationAskStream([...messages, searchMsg], sourceIds, session.id, scope, mergedScope, session.strict_docs ?? true, session.full_recall ?? false, clarifyReply)
+      await conversationAskStream([...curMessages, searchMsg], sourceIdsRef.current, curSession.id, scope, mergedScope, curSession.strict_docs ?? true, curSession.full_recall ?? false, clarifyReply)
       // 命令成功返回后内容经 ai-chunk/ai-done 事件写入，无需在此处理。
     } catch (e) {
-      markStreamEnded(session.id)
+      markStreamEnded(curSession.id)
       sendingRef.current = false
       if (latestReqIdRef.current !== reqId) return
       setStreaming(null)
-      patchSession({
-        messages: [...messages, userMsg, { role: 'assistant', content: `❌ ${errText(e)}` }],
+      patchSessionRef.current({
+        messages: [...curMessages, userMsg, { role: 'assistant', content: `❌ ${errText(e)}` }],
         pending_query: null,
         pending_started_at: null,
       })
       return
     }
     sendingRef.current = false
-  }, [input, loading, session, messages, sourceIds, patchSession, onSessionChange, mentionChips, pendingMention, onMentionConsumed, insertMention])
+  }, [input, loading, mentionChips, pendingMention, insertMention, errText])
 
   const handleClarifySubmit = useCallback(() => {
     if (!pendingClarify) return
@@ -485,9 +498,10 @@ export default function ChatPanel({ llmEnabled, session, onSessionChange, pendin
   // 仅当本会话确无在途流 / 未消费的 done / 正在由 store 落库时才清理 pending
   // （否则切页返回会误清，或与 store 的写回竞争覆盖回答）。
   useEffect(() => {
-    if (!session || !session.pending_query) return
-    if (isStreamInFlight(session.id) || hasAiDone(session.id) || isPersisting(session.id)) return
-    patchSession({ pending_query: null, pending_started_at: null })
+    const cur = sessionRef.current
+    if (!cur || !cur.pending_query) return
+    if (isStreamInFlight(cur.id) || hasAiDone(cur.id) || isPersisting(cur.id)) return
+    patchSessionRef.current({ pending_query: null, pending_started_at: null })
   }, [session?.id])
 
   // LLM 未配置时仍渲染历史会话（只读回放：来源栏 + 消息 + 证据面板），
