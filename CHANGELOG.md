@@ -1,3 +1,33 @@
+## 2026-11-14（第一百轮）：Phase 2 P1 架构解耦、一致性事务与性能重构（不升版本）
+
+> 按 `REVIEW_FINAL.md` Phase 2 P1 清单修复索引重建原子性、Web/桌面双端行为分叉、
+> 连接池与高频配置读取性能隐患。
+
+- **索引重建状态机与原子性**：`clear_index_tables` 改为单事务执行并传播错误；
+  `rebuild_index` 改为「创建临时 Tantivy 索引 → 单事务清空 DB 表并记录 `rebuild_phase`
+  → 提交临时索引 → 原子目录交换 → 重置 phase」的状态机流程；新增
+  `recover_interrupted_rebuild` 在启动线程与每次重建前自愈中断状态
+  (`commands/index.rs`, `lib.rs`)。
+- **目录清理顺序调整**：`purge_dir_data` 改为先提交 SQLite 事务、再删除 Tantivy 文档，
+  将不一致窗口收进「DB 已清、索引残留」这一可由启动完整性自愈兜底的方向
+  (`indexer.rs`)。
+- **吸收子目录事务化**：`add_dir` 把「新增父目录 + `absorb_subdir` + 删除子目录配置」
+  包进同一事务；`absorb_subdir` 不再自行管理事务，Tantivy `delete_dir` 移到 DB 提交之后
+  (`commands/dirs.rs`, `db/tracker.rs`)。
+- **Web API 复用桌面端查询/扫描逻辑**：`files_handler` 直接调用
+  `commands::files::query_file_list`，补齐 Web 端缺失的质量筛选与错误字段；
+  `trigger_scan_handler` 改为复用 `ScanWorker::run`，补齐进度广播、`scan_delta`
+  统计与扫描后的向量/分块/验证/完整性自愈回填 (`webapi/routes/files.rs`, `index.rs`)。
+- **配置内存缓存**：`config.rs` 新增短 TTL 内存缓存，`load_config()` 热路径不再每次加文件锁、
+  读盘、跑迁移；`save_config()` 与外部改动 `observe_config_content()` 即时刷新/失效缓存。
+- **`embed_adaptive` 缓存**：`ai/mod.rs::embed_adaptive_enabled` 改为带 TTL 的内存缓存，
+  避免 `embed_batched` 每次新建 `r2d2::Pool`。
+- **扫描连接释放**：`full_scan` / `incremental_scan` / `startup_scan` 在遍历结束后、
+  等待后台 OCR/提取 worker 完成前释放连接，删除检测与统计阶段再短时重借
+  (`scanner/mod.rs`)。
+- **RAG 检索减少零散取连接**：`prompt.rs` 中 scope 解析、mention 目录解析与
+  `dir_roots` 查询合并到同一连接块内完成。
+
 ## 2026-11-13（第九十九轮）：Phase 1 Critical 紧急止血与安全封堵（不升版本）
 
 > 按 `REVIEW_FINAL.md` Phase 1 P0 清单逐项封堵数据泄露、局域网越权、RAG 范围隔离缺陷、

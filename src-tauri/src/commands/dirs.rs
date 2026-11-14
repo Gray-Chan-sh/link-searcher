@@ -81,8 +81,13 @@ pub async fn add_dir(
         )
         .unwrap_or_else(|_| "eng".to_string());
 
+    // 把「新增父目录 + 吸收子目录 + 删除子目录配置」包进同一事务：
+    // 任何一步失败都能回滚，避免只删了 dir_config 却没改 file_tracking 的半吊子状态。
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("begin transaction: {e}"))?;
     let dir = db::dir_config::add_dir(
-        &conn,
+        &*tx,
         &path,
         alias.as_deref(),
         Some(&ocr_lang),
@@ -94,19 +99,29 @@ pub async fn add_dir(
 
     // Absorb contained sub-directories: re-root their file records under the
     // new parent (path gets a relative sub-dir prefix, dir_id switches to the
-    // parent). Their Tantivy documents are deleted; re-scanning the parent
-    // re-adds them, reusing extracted content via MD5 dedup.
+    // parent). Their Tantivy documents are deleted after the DB transaction
+    // commits; re-scanning the parent re-adds them, reusing extracted content
+    // via MD5 dedup.
     for sub in &contains {
         let rel = std::path::Path::new(&sub.path)
             .strip_prefix(&canonical)
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        db::tracker::absorb_subdir(&conn, &sub.id, &dir.id, &rel)
+        db::tracker::absorb_subdir(&*tx, &sub.id, &dir.id, &rel)
             .map_err(|e| format!("failed to absorb '{}': {e}", sub.path))?;
-        let _ = db::dir_config::remove_dir(&conn, &sub.id);
-        let _ = state.watcher_tx.send(crate::scanner::watcher::WatcherCommand::StopWatch {
-            dir_id: sub.id.clone(),
-        });
+        let _ = db::dir_config::remove_dir(&*tx, &sub.id);
+    }
+    tx.commit()
+        .map_err(|e| format!("commit directory transaction: {e}"))?;
+    drop(conn);
+
+    // DB 事务已落地，再处理 Tantivy 与 watcher；Tantivy 失败不会导致 DB 不一致。
+    for sub in &contains {
+        let _ = state
+            .watcher_tx
+            .send(crate::scanner::watcher::WatcherCommand::StopWatch {
+                dir_id: sub.id.clone(),
+            });
         let _ = state.indexer.delete_dir(&sub.id);
     }
     if !contains.is_empty() {
@@ -114,10 +129,12 @@ pub async fn add_dir(
         log::info!("[DIRS] 吸收 {} 个子目录到 {}", contains.len(), path);
     }
 
-    let _ = state.watcher_tx.send(crate::scanner::watcher::WatcherCommand::StartWatch {
-        dir_id: dir.id.clone(),
-        path: std::path::PathBuf::from(&dir.path),
-    });
+    let _ = state
+        .watcher_tx
+        .send(crate::scanner::watcher::WatcherCommand::StartWatch {
+            dir_id: dir.id.clone(),
+            path: std::path::PathBuf::from(&dir.path),
+        });
 
     // Absorbed sub-directories need their Tantivy documents rebuilt with the
     // new paths. Trigger a background full scan of the parent so the change
@@ -130,7 +147,12 @@ pub async fn add_dir(
         let logs_dir = state.data_dir.join("logs");
         tokio::task::spawn_blocking(move || {
             if is_scanning
-                .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
                 .is_err()
             {
                 log::warn!("[DIRS] 扫描已在运行，跳过吸收后自动全量扫描");
@@ -193,7 +215,10 @@ pub struct RemoveDirProgress {
 fn emit_progress<R: Runtime>(app: &AppHandle<R>, stage: &str, detail: impl Into<String>) {
     let _ = app.emit(
         "remove-dir-progress",
-        RemoveDirProgress { stage: stage.to_string(), detail: detail.into() },
+        RemoveDirProgress {
+            stage: stage.to_string(),
+            detail: detail.into(),
+        },
     );
 }
 
@@ -220,14 +245,21 @@ async fn wait_for_scan_to_stop<R: Runtime>(
     let started = std::time::Instant::now();
     let mut warned = false;
     while is_scanning.load(Ordering::SeqCst) {
-        emit_progress(app, "stopping_scan", format!("{:.0}s", started.elapsed().as_secs_f64()));
+        emit_progress(
+            app,
+            "stopping_scan",
+            format!("{:.0}s", started.elapsed().as_secs_f64()),
+        );
         if !warned && started.elapsed().as_secs() >= 60 {
             log::warn!("[DIRS] 等待扫描退出已超过 60s（可能正在提取大文件/扫描件）…");
             warned = true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    log::info!("[DIRS] 扫描已退出（等待 {:.1}s）", started.elapsed().as_secs_f64());
+    log::info!(
+        "[DIRS] 扫描已退出（等待 {:.1}s）",
+        started.elapsed().as_secs_f64()
+    );
     true
 }
 
@@ -277,11 +309,13 @@ pub async fn remove_dir<R: Runtime>(
                 Err(e) => log::warn!("[DIRS] WAL checkpoint failed: {e}"),
             }
         }
-        db::dir_config::list_dirs(&conn).map(|d| d.len()).unwrap_or(0)
+        db::dir_config::list_dirs(&conn)
+            .map(|d| d.len())
+            .unwrap_or(0)
     };
-    let _ = state.watcher_tx.send(crate::scanner::watcher::WatcherCommand::StopWatch {
-        dir_id: id.clone(),
-    });
+    let _ = state
+        .watcher_tx
+        .send(crate::scanner::watcher::WatcherCommand::StopWatch { dir_id: id.clone() });
 
     // ⑤ 续跑：被中止的扫描对**其它目录**继续做完，用户不需要再手动点扫描。
     //    走的就是 trigger_scan 用的同一段代码（ScanWorker）；因为 needs_reindex 会
@@ -347,7 +381,13 @@ pub async fn list_dirs(state: State<'_, AppState>) -> Result<Vec<DirConfigWithSt
 
     let mut result = Vec::with_capacity(dirs.len());
     for dir in dirs {
-        let stats = db::tracker::get_stats(&conn, Some(&dir.id)).unwrap_or(db::tracker::IndexStats { total: 0, indexed: 0, pending: 0, errors: 0 });
+        let stats =
+            db::tracker::get_stats(&conn, Some(&dir.id)).unwrap_or(db::tracker::IndexStats {
+                total: 0,
+                indexed: 0,
+                pending: 0,
+                errors: 0,
+            });
         result.push(DirConfigWithStats {
             id: dir.id,
             path: dir.path,
@@ -391,10 +431,11 @@ pub async fn update_dir(
         .map_err(|e| format!("failed to update directory: {e}"))?;
 
     // Restart watcher to pick up new config (exclude/include patterns)
-    let _ = state.watcher_tx.send(crate::scanner::watcher::WatcherCommand::StopWatch {
-        dir_id: id.clone(),
-    });
-    let dir = db::dir_config::get_dir(&conn, &id).map_err(|e| format!("failed to reload dir: {e}"))?
+    let _ = state
+        .watcher_tx
+        .send(crate::scanner::watcher::WatcherCommand::StopWatch { dir_id: id.clone() });
+    let dir = db::dir_config::get_dir(&conn, &id)
+        .map_err(|e| format!("failed to reload dir: {e}"))?
         .ok_or_else(|| format!("dir not found: {id}"))?;
     drop(conn);
 
@@ -405,10 +446,12 @@ pub async fn update_dir(
         return Ok(());
     }
 
-    let _ = state.watcher_tx.send(crate::scanner::watcher::WatcherCommand::StartWatch {
-        dir_id: id.clone(),
-        path: std::path::PathBuf::from(&dir.path),
-    });
+    let _ = state
+        .watcher_tx
+        .send(crate::scanner::watcher::WatcherCommand::StartWatch {
+            dir_id: id.clone(),
+            path: std::path::PathBuf::from(&dir.path),
+        });
 
     // Config changed — trigger an incremental scan so exclude/include/ocr
     // changes take effect immediately instead of waiting for the next scan.
@@ -430,7 +473,9 @@ pub async fn update_dir(
             Ok(r) => {
                 log::info!(
                     "[DIRS] 更新目录后增量扫描完成: {} files, {} indexed, {} errors",
-                    r.total_files, r.indexed, r.errors
+                    r.total_files,
+                    r.indexed,
+                    r.errors
                 );
                 is_scanning.store(false, Ordering::SeqCst);
                 let _ = app_clone.emit("scan-completed", serde_json::json!({}));
@@ -456,7 +501,11 @@ pub struct DirTreeNode {
 }
 
 #[tauri::command]
-pub fn get_dir_tree(state: State<'_, AppState>, dir_id: String, include_files: Option<bool>) -> Result<DirTreeNode, String> {
+pub fn get_dir_tree(
+    state: State<'_, AppState>,
+    dir_id: String,
+    include_files: Option<bool>,
+) -> Result<DirTreeNode, String> {
     let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
     let dir = db::dir_config::get_dir(&conn, &dir_id)
         .map_err(|e| format!("{e}"))?
@@ -516,14 +565,13 @@ pub fn get_dir_children(
                 .iter()
                 .filter(|d| {
                     let dp = d.path.replace('\\', "/").trim_end_matches('/').to_string();
-                    parent_path_norm == dp
-                        || parent_path_norm.starts_with(&format!("{}/", dp))
+                    parent_path_norm == dp || parent_path_norm.starts_with(&format!("{}/", dp))
                 })
                 .max_by_key(|d| d.path.len())
                 .map(|d| d.path.clone());
         }
-        if let Ok(mut stmt) = conn
-            .prepare("SELECT path FROM file_tracking WHERE status='active' AND indexed=1")
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT path FROM file_tracking WHERE status='active' AND indexed=1")
             && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
         {
             indexed_known = true;
@@ -537,7 +585,9 @@ pub fn get_dir_children(
         for entry in entries.flatten() {
             if let Ok(ft) = entry.file_type() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') { continue; }
+                if name.starts_with('.') {
+                    continue;
+                }
                 let abs = entry.path();
                 let path = abs.to_string_lossy().to_string();
                 let is_file = !ft.is_dir();
@@ -566,7 +616,11 @@ pub fn get_dir_children(
     children.sort_by(|a, b| {
         use std::cmp::Ordering;
         if a.is_dir != b.is_dir {
-            return if a.is_dir { Ordering::Less } else { Ordering::Greater };
+            return if a.is_dir {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
         }
         a.name.cmp(&b.name)
     });
@@ -576,7 +630,11 @@ pub fn get_dir_children(
 /// 树节点总数预算：超限即停止收拢（防超大目录返回上万节点卡爆前端）。
 const TREE_NODE_BUDGET: usize = 2000;
 
-fn build_dir_tree(root_path: &str, include_files: bool, budget: &mut usize) -> Result<DirTreeNode, String> {
+fn build_dir_tree(
+    root_path: &str,
+    include_files: bool,
+    budget: &mut usize,
+) -> Result<DirTreeNode, String> {
     let mut children = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root_path) {
         for entry in entries.flatten() {
@@ -593,11 +651,25 @@ fn build_dir_tree(root_path: &str, include_files: bool, budget: &mut usize) -> R
                     let sub = build_dir_tree(&path, include_files, budget)?;
                     if *budget > 0 {
                         *budget -= 1;
-                        children.push(DirTreeNode { name, path, is_dir: true, children: sub.children, indexed: None, status: None });
+                        children.push(DirTreeNode {
+                            name,
+                            path,
+                            is_dir: true,
+                            children: sub.children,
+                            indexed: None,
+                            status: None,
+                        });
                     }
                 } else if include_files && ft.is_file() {
                     *budget -= 1;
-                    children.push(DirTreeNode { name, path, is_dir: false, children: vec![], indexed: None, status: None });
+                    children.push(DirTreeNode {
+                        name,
+                        path,
+                        is_dir: false,
+                        children: vec![],
+                        indexed: None,
+                        status: None,
+                    });
                 }
             }
         }
@@ -607,7 +679,14 @@ fn build_dir_tree(root_path: &str, include_files: bool, budget: &mut usize) -> R
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    Ok(DirTreeNode { name, path: root_path.to_string(), is_dir: true, children, indexed: None, status: None })
+    Ok(DirTreeNode {
+        name,
+        path: root_path.to_string(),
+        is_dir: true,
+        children,
+        indexed: None,
+        status: None,
+    })
 }
 #[cfg(test)]
 mod tests {

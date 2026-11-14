@@ -3,8 +3,8 @@
 //! Also provides [`handle_event`] for the real-time file watcher to consume
 //! [`FileChangeEvent`]s.
 
-pub mod watcher;
 pub mod helpers;
+pub mod watcher;
 
 use self::helpers::*;
 use std::sync::Arc;
@@ -201,7 +201,11 @@ impl Scanner {
         indexer: Arc<IndexerService>,
         cancel_scan: Arc<AtomicBool>,
     ) -> Self {
-        Self { db, indexer, cancel_scan }
+        Self {
+            db,
+            indexer,
+            cancel_scan,
+        }
     }
 
     /// Hand the accumulated jobs to the background pipeline (see
@@ -229,11 +233,7 @@ impl Scanner {
     ///
     /// Jobs are flushed in batches of 250 during the walk so indexing
     /// starts while the directory tree is still being traversed.
-    pub fn full_scan(
-        &self,
-        dir_id: &str,
-        progress: impl Fn(ScanProgress),
-    ) -> Result<ScanResult> {
+    pub fn full_scan(&self, dir_id: &str, progress: impl Fn(ScanProgress)) -> Result<ScanResult> {
         let start = Instant::now();
         let _indexing = IndexingScope::new(&self.indexer);
         let mut pipeline = BatchPipeline::new(self.indexer.clone());
@@ -241,7 +241,7 @@ impl Scanner {
 
         let config = dir_config::get_dir(&conn, dir_id)?
             .ok_or_else(|| anyhow::anyhow!("dir_config not found: {dir_id}"))?;
-        
+
         let dir_root = &config.path;
         log::info!("[SCAN] 开始扫描: {}", config.path);
         let exclude = parse_exclude_patterns(&config.exclude_patterns);
@@ -284,13 +284,21 @@ impl Scanner {
             match rx.recv_timeout(std::time::Duration::from_secs(3)) {
                 Ok(n) => n,
                 Err(_) => {
-                    log::warn!("[SCAN] count phase timed out (>3 s), showing indeterminate progress");
+                    log::warn!(
+                        "[SCAN] count phase timed out (>3 s), showing indeterminate progress"
+                    );
                     0
                 }
             }
         };
 
-        progress(ScanProgress { total, processed: 0, errors: 0, current_file: String::new(), phase: "scan" });
+        progress(ScanProgress {
+            total,
+            processed: 0,
+            errors: 0,
+            current_file: String::new(),
+            phase: "scan",
+        });
 
         let mut indexed = 0u64;
         let mut errors = 0u64;
@@ -316,7 +324,9 @@ impl Scanner {
                 errors += 1;
                 continue;
             };
-            if !entry.file_type().is_file() { continue; }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             if self.cancel_scan.load(Ordering::Acquire) {
                 log::info!("[SCAN] 扫描已取消, 停止遍历");
                 break;
@@ -334,20 +344,37 @@ impl Scanner {
             processed += 1;
             let name = entry.file_name().to_string_lossy().to_string();
 
-            let meta = match crate::scanner::helpers::metadata_timeout(entry.path(), std::time::Duration::from_secs(15)) { Ok(m) => m, Err(e) => { log::warn!("[SCAN] metadata error: {e}"); errors += 1; continue; } };
+            let meta = match crate::scanner::helpers::metadata_timeout(
+                entry.path(),
+                std::time::Duration::from_secs(15),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("[SCAN] metadata error: {e}");
+                    errors += 1;
+                    continue;
+                }
+            };
             let mtime = mtime_micros(&meta).unwrap_or(0);
             let size = meta.len();
             let existing = records.get(&rel_path).cloned();
             let needs_index = needs_reindex(&existing, mtime);
             if let Some(r) = &existing {
-                if r.mtime != mtime { modified += 1; }
+                if r.mtime != mtime {
+                    modified += 1;
+                }
             } else {
                 added += 1;
             };
 
             if needs_index {
                 let file_id = tracker::upsert_file(&conn, &rel_path, dir_id, mtime, size, None)?;
-                jobs.push(BatchJob { file_id, file_path: path, rel_path: rel_path.clone(), dir_id: dir_id.to_string() });
+                jobs.push(BatchJob {
+                    file_id,
+                    file_path: path,
+                    rel_path: rel_path.clone(),
+                    dir_id: dir_id.to_string(),
+                });
                 if jobs.len() >= FLUSH_EVERY {
                     let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
                     indexed += ok;
@@ -355,16 +382,36 @@ impl Scanner {
                 }
             }
 
-            on_disk.push(DiskEntry { abs_path: path_str, rel_path, size, name });
+            on_disk.push(DiskEntry {
+                abs_path: path_str,
+                rel_path,
+                size,
+                name,
+            });
 
             if processed.is_multiple_of(100) {
                 let elapsed = start.elapsed().as_secs_f64();
                 let rate = processed as f64 / elapsed.max(0.001);
                 let eta = (total - processed) as f64 / rate.max(0.001);
-                log::info!("[SCAN] 进度 [{processed}/{total}] {:.1}s, {:.0} f/s, ETA {:.0}s", elapsed, rate, eta);
+                log::info!(
+                    "[SCAN] 进度 [{processed}/{total}] {:.1}s, {:.0} f/s, ETA {:.0}s",
+                    elapsed,
+                    rate,
+                    eta
+                );
             }
-            progress(ScanProgress { total, processed, errors, current_file: String::new(), phase: "scan" });
+            progress(ScanProgress {
+                total,
+                processed,
+                errors,
+                current_file: String::new(),
+                phase: "scan",
+            });
         }
+
+        // 遍历阶段结束：连接在「等后台 OCR/提取 worker 完成」期间完全闲置，
+        // 释放它以避免占用连接池；后续删除检测需要时再短时重借。
+        drop(conn);
 
         let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
         indexed += ok;
@@ -378,10 +425,19 @@ impl Scanner {
         // Cancelled — skip the delete-detection pass, commit partial results.
         if self.cancel_scan.load(Ordering::Acquire) {
             log::info!("[SCAN] 已取消, 提交部分结果并返回");
-            drop(conn);
-            self.indexer.commit().context("failed to commit index after cancelled scan")?;
+            self.indexer
+                .commit()
+                .context("failed to commit index after cancelled scan")?;
             let duration_ms = start.elapsed().as_millis() as u64;
-            return Ok(ScanResult { total_files: total, indexed, added, deleted, modified, errors, duration_ms });
+            return Ok(ScanResult {
+                total_files: total,
+                indexed,
+                added,
+                deleted,
+                modified,
+                errors,
+                duration_ms,
+            });
         }
 
         // Mark files in DB but absent from disk as deleted.
@@ -390,7 +446,12 @@ impl Scanner {
         if errors > 0 {
             log::warn!("[SCAN] 遍历发生 {errors} 个错误，跳过删除检测以防目录瞬断误标删除");
         } else {
-            let disk_set: std::collections::HashSet<&str> = on_disk.iter().map(|e| e.rel_path.as_str()).collect();
+            let conn = self
+                .db
+                .get()
+                .context("failed to get DB connection for delete detection")?;
+            let disk_set: std::collections::HashSet<&str> =
+                on_disk.iter().map(|e| e.rel_path.as_str()).collect();
             for rec in &tracker::get_files_by_dir(&conn, dir_id)? {
                 if rec.status == "active" && !disk_set.contains(rec.path.as_str()) {
                     // ext 被 include_exts 过滤但仍在磁盘：保留记录，非删除。
@@ -404,14 +465,25 @@ impl Scanner {
                     deleted += 1;
                 }
             }
+            drop(conn);
         }
 
-        drop(conn);
-
-        self.indexer.commit().context("failed to commit index after full scan")?;
+        self.indexer
+            .commit()
+            .context("failed to commit index after full scan")?;
         let duration_ms = start.elapsed().as_millis() as u64;
-        log::info!("[SCAN] 扫描完成: {total} files, {indexed} indexed, {errors} errors in {duration_ms}ms");
-        Ok(ScanResult { total_files: total, indexed, added, deleted, modified, errors, duration_ms })
+        log::info!(
+            "[SCAN] 扫描完成: {total} files, {indexed} indexed, {errors} errors in {duration_ms}ms"
+        );
+        Ok(ScanResult {
+            total_files: total,
+            indexed,
+            added,
+            deleted,
+            modified,
+            errors,
+            duration_ms,
+        })
     }
 
     /// Incremental scan — only processes files whose mtime is newer than
@@ -434,7 +506,7 @@ impl Scanner {
 
         let config = dir_config::get_dir(&conn, dir_id)?
             .ok_or_else(|| anyhow::anyhow!("dir_config not found: {dir_id}"))?;
-        
+
         let dir_root = &config.path;
         let exclude = parse_exclude_patterns(&config.exclude_patterns);
         let include_exts = parse_include_exts(&config.include_exts);
@@ -471,7 +543,9 @@ impl Scanner {
                 errors += 1;
                 continue;
             };
-            if !entry.file_type().is_file() { continue; }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             if !extension_allowed(entry.path(), &include_exts) {
                 if let Some(ext) = entry.path().extension().and_then(|e| e.to_str()) {
                     tracker::bump_unsupported_ext(&conn, &ext.to_lowercase(), dir_id);
@@ -482,30 +556,61 @@ impl Scanner {
                 log::info!("[SCAN] 扫描已取消, 停止遍历");
                 break;
             }
-            let meta = match crate::scanner::helpers::metadata_timeout(entry.path(), std::time::Duration::from_secs(15)) { Ok(m) => m, Err(e) => { log::warn!("[SCAN] metadata error: {e}"); errors += 1; continue; } };
+            let meta = match crate::scanner::helpers::metadata_timeout(
+                entry.path(),
+                std::time::Duration::from_secs(15),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("[SCAN] metadata error: {e}");
+                    errors += 1;
+                    continue;
+                }
+            };
             let path = entry.path().to_path_buf();
             let path_str = path.to_string_lossy().to_string();
             let rel_path = to_relative(dir_root, &path)?;
             let name = entry.file_name().to_string_lossy().to_string();
             processed += 1;
-            progress(ScanProgress { total: 0, processed, errors: 0, current_file: path_str.clone(), phase: "scan" });
-            on_disk.push(DiskEntry { abs_path: path_str, rel_path: rel_path.clone(), size: meta.len(), name });
+            progress(ScanProgress {
+                total: 0,
+                processed,
+                errors: 0,
+                current_file: path_str.clone(),
+                phase: "scan",
+            });
+            on_disk.push(DiskEntry {
+                abs_path: path_str,
+                rel_path: rel_path.clone(),
+                size: meta.len(),
+                name,
+            });
 
             let mtime = mtime_micros(&meta).unwrap_or(0);
             let existing = records.get(&rel_path).cloned();
             let needs_index = needs_reindex(&existing, mtime);
             if let Some(r) = &existing {
-                if r.mtime != mtime { modified += 1; }
+                if r.mtime != mtime {
+                    modified += 1;
+                }
             } else {
                 added += 1;
             };
             // Skip only when mtime unchanged AND no reindex needed — this
             // excludes failed files (handled via manual re-index only).
-            if mtime <= last_scan && !needs_index { continue; }
+            if mtime <= last_scan && !needs_index {
+                continue;
+            }
 
             if needs_index {
-                let file_id = tracker::upsert_file(&conn, &rel_path, dir_id, mtime, meta.len(), None)?;
-                jobs.push(BatchJob { file_id, file_path: path, rel_path: rel_path.clone(), dir_id: dir_id.to_string() });
+                let file_id =
+                    tracker::upsert_file(&conn, &rel_path, dir_id, mtime, meta.len(), None)?;
+                jobs.push(BatchJob {
+                    file_id,
+                    file_path: path,
+                    rel_path: rel_path.clone(),
+                    dir_id: dir_id.to_string(),
+                });
                 if jobs.len() >= FLUSH_EVERY {
                     let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
                     indexed += ok;
@@ -513,6 +618,10 @@ impl Scanner {
                 }
             }
         }
+
+        // 遍历阶段结束：连接在「等后台 OCR/提取 worker 完成」期间完全闲置，
+        // 释放它以避免占用连接池；后续统计与删除检测需要时再短时重借。
+        drop(conn);
 
         let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
         indexed += ok;
@@ -526,20 +635,39 @@ impl Scanner {
         // Cancelled — skip the delete-detection pass, commit partial results.
         if self.cancel_scan.load(Ordering::Acquire) {
             log::info!("[SCAN] 已取消, 提交部分结果并返回");
+            let conn = self
+                .db
+                .get()
+                .context("failed to get DB connection for cancelled scan stats")?;
             let total_files = tracker::get_files_by_dir(&conn, dir_id)?.len() as u64;
             drop(conn);
-            self.indexer.commit().context("failed to commit index after cancelled scan")?;
+            self.indexer
+                .commit()
+                .context("failed to commit index after cancelled scan")?;
             let duration_ms = start.elapsed().as_millis() as u64;
-            return Ok(ScanResult { total_files, indexed, added, deleted: 0, modified, errors, duration_ms });
+            return Ok(ScanResult {
+                total_files,
+                indexed,
+                added,
+                deleted: 0,
+                modified,
+                errors,
+                duration_ms,
+            });
         }
 
         // Detect and remove deleted files. 遍历出错时同样跳过（磁盘清单不完整，
         // 据此标删会把仍存在的文件误标 deleted）。
         let mut deleted = 0u64;
+        let conn = self
+            .db
+            .get()
+            .context("failed to get DB connection for delete detection")?;
         if errors > 0 {
             log::warn!("[SCAN] 遍历发生 {errors} 个错误，跳过删除检测以防目录瞬断误标删除");
         } else {
-            let disk_set: std::collections::HashSet<&str> = on_disk.iter().map(|e| e.rel_path.as_str()).collect();
+            let disk_set: std::collections::HashSet<&str> =
+                on_disk.iter().map(|e| e.rel_path.as_str()).collect();
             for rec in &tracker::get_files_by_dir(&conn, dir_id)? {
                 if rec.status == "active" && !disk_set.contains(rec.path.as_str()) {
                     // ext 被 include_exts 过滤但仍在磁盘：保留记录，非删除。
@@ -558,9 +686,19 @@ impl Scanner {
         let total_files = tracker::get_files_by_dir(&conn, dir_id)?.len() as u64;
         drop(conn);
 
-        self.indexer.commit().context("failed to commit index after incremental scan")?;
+        self.indexer
+            .commit()
+            .context("failed to commit index after incremental scan")?;
         let duration_ms = start.elapsed().as_millis() as u64;
-        Ok(ScanResult { total_files, indexed, added, deleted, modified, errors, duration_ms })
+        Ok(ScanResult {
+            total_files,
+            indexed,
+            added,
+            deleted,
+            modified,
+            errors,
+            duration_ms,
+        })
     }
 
     pub fn startup_scan(
@@ -575,7 +713,7 @@ impl Scanner {
 
         let config = dir_config::get_dir(&conn, dir_id)?
             .ok_or_else(|| anyhow::anyhow!("dir_config not found: {dir_id}"))?;
-        
+
         let dir_root = &config.path;
         log::info!("[STARTUP] 启动扫描: {}", config.path);
         let exclude = parse_exclude_patterns(&config.exclude_patterns);
@@ -605,7 +743,9 @@ impl Scanner {
                 errors += 1;
                 continue;
             };
-            if !entry.file_type().is_file() { continue; }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             if !extension_allowed(entry.path(), &include_exts) {
                 if let Some(ext) = entry.path().extension().and_then(|e| e.to_str()) {
                     tracker::bump_unsupported_ext(&conn, &ext.to_lowercase(), dir_id);
@@ -616,13 +756,29 @@ impl Scanner {
                 log::info!("[SCAN] 启动扫描已取消, 停止遍历");
                 break;
             }
-            let meta = match crate::scanner::helpers::metadata_timeout(entry.path(), std::time::Duration::from_secs(15)) { Ok(m) => m, Err(e) => { log::warn!("[SCAN] metadata error: {e}"); errors += 1; continue; } };
+            let meta = match crate::scanner::helpers::metadata_timeout(
+                entry.path(),
+                std::time::Duration::from_secs(15),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("[SCAN] metadata error: {e}");
+                    errors += 1;
+                    continue;
+                }
+            };
             let path = entry.path().to_path_buf();
             let path_str = path.to_string_lossy().to_string();
             let rel_path = to_relative(dir_root, &path)?;
             let name = entry.file_name().to_string_lossy().to_string();
             processed += 1;
-            progress(ScanProgress { total: 0, processed, errors: 0, current_file: path_str.clone(), phase: "scan" });
+            progress(ScanProgress {
+                total: 0,
+                processed,
+                errors: 0,
+                current_file: path_str.clone(),
+                phase: "scan",
+            });
 
             let mtime = mtime_micros(&meta).unwrap_or(0);
             let size = meta.len();
@@ -630,14 +786,21 @@ impl Scanner {
             let existing = tracker::get_file_by_path(&conn, &rel_path)?;
             let needs_index = needs_reindex(&existing, mtime);
             if let Some(r) = &existing {
-                if r.mtime != mtime { modified += 1; }
+                if r.mtime != mtime {
+                    modified += 1;
+                }
             } else {
                 added += 1;
             };
 
             if needs_index {
                 let file_id = tracker::upsert_file(&conn, &rel_path, dir_id, mtime, size, None)?;
-                jobs.push(BatchJob { file_id, file_path: path, rel_path: rel_path.clone(), dir_id: dir_id.to_string() });
+                jobs.push(BatchJob {
+                    file_id,
+                    file_path: path,
+                    rel_path: rel_path.clone(),
+                    dir_id: dir_id.to_string(),
+                });
                 if jobs.len() >= FLUSH_EVERY {
                     let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
                     indexed += ok;
@@ -645,8 +808,16 @@ impl Scanner {
                 }
             }
 
-            on_disk.push(DiskEntry { abs_path: path_str, rel_path, size, name });
+            on_disk.push(DiskEntry {
+                abs_path: path_str,
+                rel_path,
+                size,
+                name,
+            });
         }
+
+        // 遍历阶段结束：连接在「等后台 OCR/提取 worker 完成」期间完全闲置，释放它。
+        drop(conn);
 
         let (ok, errs) = self.flush_jobs(&mut jobs, &mut pipeline, &progress)?;
         indexed += ok;
@@ -660,12 +831,26 @@ impl Scanner {
         // Cancelled — skip cleanup/move detection, commit partial results.
         if self.cancel_scan.load(Ordering::Acquire) {
             log::info!("[SCAN] 启动扫描已取消, 提交部分结果并返回");
-            let total_files = tracker::get_files_by_dir(&conn, dir_id)?.len() as u64;
-            drop(conn);
-            self.indexer.commit().context("failed to commit index after cancelled scan")?;
+            self.indexer
+                .commit()
+                .context("failed to commit index after cancelled scan")?;
             let duration_ms = start.elapsed().as_millis() as u64;
-            return Ok(ScanResult { total_files, indexed, added, deleted, modified, errors, duration_ms });
+            return Ok(ScanResult {
+                total_files: 0,
+                indexed,
+                added,
+                deleted: 0,
+                modified,
+                errors,
+                duration_ms,
+            });
         }
+
+        // 后台 worker 完成后短时重借连接，做排除文件清理与移位检测。
+        let conn = self
+            .db
+            .get()
+            .context("failed to get DB connection for startup cleanup")?;
 
         let disk_set: std::collections::HashSet<String> =
             on_disk.iter().map(|e| e.rel_path.clone()).collect();
@@ -688,7 +873,10 @@ impl Scanner {
         // Build HashMap index: (name, size) -> Vec<DiskEntry> for O(1) move detection.
         let mut by_name_size: HashMap<(String, u64), Vec<DiskEntry>> = HashMap::new();
         for entry in &on_disk {
-            by_name_size.entry((entry.name.clone(), entry.size)).or_default().push(entry.clone());
+            by_name_size
+                .entry((entry.name.clone(), entry.size))
+                .or_default()
+                .push(entry.clone());
         }
 
         if errors > 0 {
@@ -723,9 +911,7 @@ impl Scanner {
                     // 移位：walk 已为新路径建了记录 B（含 Tantivy 文档）。
                     // 硬删 B，让原记录 A 接管新路径——A 保留 md5/内容，不重提取。
                     // file_tracking.path 是 STORED 非 indexed，Tantivy 无需重写。
-                    if let Ok(Some(new_rec)) =
-                        tracker::get_file_by_path(&conn, &found.rel_path)
-                    {
+                    if let Ok(Some(new_rec)) = tracker::get_file_by_path(&conn, &found.rel_path) {
                         tracker::hard_delete_file(&conn, &new_rec.id)?;
                         let _ = self.indexer.delete_document_only(&new_rec.id);
                         // The tracking row is gone for good: drop its per-file
@@ -739,7 +925,11 @@ impl Scanner {
                             log::warn!("[STARTUP] 移位清理 doc 向量失败 {md5}: {e}");
                         }
                         tracker::update_file_path(&conn, &rec.id, &found.rel_path, dir_id)?;
-                        log::info!("[STARTUP] 移位(MD5匹配): {} -> {}", rec.path, found.abs_path);
+                        log::info!(
+                            "[STARTUP] 移位(MD5匹配): {} -> {}",
+                            rec.path,
+                            found.abs_path
+                        );
                         moved += 1;
                         continue;
                     }
@@ -768,13 +958,28 @@ impl Scanner {
         let total_files = tracker::get_files_by_dir(&conn, dir_id)?.len() as u64;
         drop(conn);
 
-        self.indexer.commit().context("failed to commit index after startup scan")?;
+        self.indexer
+            .commit()
+            .context("failed to commit index after startup scan")?;
         let duration_ms = start.elapsed().as_millis() as u64;
         log::info!(
             "[STARTUP] {} 完成: {} files, {} indexed, {} moved, {} errors in {}ms",
-            config.path, total_files, indexed, moved, errors, duration_ms
+            config.path,
+            total_files,
+            indexed,
+            moved,
+            errors,
+            duration_ms
         );
-        Ok(ScanResult { total_files, indexed, added, deleted, modified, errors, duration_ms })
+        Ok(ScanResult {
+            total_files,
+            indexed,
+            added,
+            deleted,
+            modified,
+            errors,
+            duration_ms,
+        })
     }
 }
 
@@ -791,7 +996,7 @@ impl Scanner {
         // Get directory root for this dir_id
         let dir_config = dir_config::get_dir(&conn, &event.dir_id)?
             .ok_or_else(|| anyhow::anyhow!("dir config not found: {}", event.dir_id))?;
-        
+
         let dir_root = &dir_config.path;
 
         // Compute relative path
@@ -804,8 +1009,11 @@ impl Scanner {
                 if is_excluded(file_path, &exclude) {
                     return Ok(());
                 }
-                let meta = crate::scanner::helpers::metadata_timeout(file_path, std::time::Duration::from_secs(10))
-                    .with_context(|| format!("failed to stat {path_str}"))?;
+                let meta = crate::scanner::helpers::metadata_timeout(
+                    file_path,
+                    std::time::Duration::from_secs(10),
+                )
+                .with_context(|| format!("failed to stat {path_str}"))?;
                 // 目录事件（notify 对 Folder Create/Modify 也触发）不能当文件登记，
                 // 否则 upsert 后 index_file 读目录 → EISDIR (os error 21)
                 if !meta.is_file() {
@@ -819,12 +1027,14 @@ impl Scanner {
                 // trigger an infinite re-index loop on broken docs.
                 let existing = tracker::get_file_by_path(&conn, &rel_path)?;
                 if let Some(rec) = &existing
-                    && rec.indexed == 2 {
-                        // Failed — skip to avoid infinite re-index loop
-                        return Ok(());
-                    }
+                    && rec.indexed == 2
+                {
+                    // Failed — skip to avoid infinite re-index loop
+                    return Ok(());
+                }
 
-                let file_id = tracker::upsert_file(&conn, &rel_path, &event.dir_id, mtime, size, None)?;
+                let file_id =
+                    tracker::upsert_file(&conn, &rel_path, &event.dir_id, mtime, size, None)?;
 
                 // Compare against the PRE-upsert record: upsert_file
                 // overwrites mtime, so a post-upsert lookup always matches
@@ -836,7 +1046,10 @@ impl Scanner {
                 if skip {
                     return Ok(());
                 }
-                match self.indexer.index_file(&file_id, file_path, &event.dir_id, None) {
+                match self
+                    .indexer
+                    .index_file(&file_id, file_path, &event.dir_id, None)
+                {
                     Ok(()) => log::info!("[WATCHER] indexed: {path_str}"),
                     Err(e) => log::error!("[WATCHER] failed to index {path_str}: {e}"),
                 }
@@ -858,12 +1071,14 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::search::IndexManager;
-    use tantivy::Index;
     use std::sync::Arc;
+    use tantivy::Index;
 
     fn setup_env() -> (Pool<SqliteConnectionManager>, Arc<IndexerService>, String) {
-        let pool = r2d2::Pool::builder().max_size(2)
-            .build(SqliteConnectionManager::memory()).unwrap();
+        let pool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
         {
             let c = pool.get().unwrap();
             db::run_migrations(&c).unwrap();
@@ -875,8 +1090,17 @@ mod tests {
         let svc = Arc::new(IndexerService::new(pool.clone(), im));
         let dir_id = {
             let c = pool.get().unwrap();
-            dir_config::add_dir(&c, std::env::temp_dir().to_str().unwrap(),
-                Some("test"), None, None, None, true).unwrap().id
+            dir_config::add_dir(
+                &c,
+                std::env::temp_dir().to_str().unwrap(),
+                Some("test"),
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+            .id
         };
         (pool, svc, dir_id)
     }
@@ -890,8 +1114,11 @@ mod tests {
         let (pool, svc, dir_id) = setup_env();
         {
             let c = pool.get().unwrap();
-            c.execute("UPDATE dir_config SET path=?1 WHERE id=?2",
-                rusqlite::params![dir.to_str().unwrap(), dir_id]).unwrap();
+            c.execute(
+                "UPDATE dir_config SET path=?1 WHERE id=?2",
+                rusqlite::params![dir.to_str().unwrap(), dir_id],
+            )
+            .unwrap();
         }
         let result = Scanner::new(pool, svc).full_scan(&dir_id, |_| {}).unwrap();
         assert_eq!(result.total_files, 0);
@@ -909,10 +1136,15 @@ mod tests {
         let (pool, svc, dir_id) = setup_env();
         {
             let c = pool.get().unwrap();
-            c.execute("UPDATE dir_config SET path=?1 WHERE id=?2",
-                rusqlite::params![dir.to_str().unwrap(), dir_id]).unwrap();
+            c.execute(
+                "UPDATE dir_config SET path=?1 WHERE id=?2",
+                rusqlite::params![dir.to_str().unwrap(), dir_id],
+            )
+            .unwrap();
         }
-        let result = Scanner::new(pool, svc.clone()).full_scan(&dir_id, |_| {}).unwrap();
+        let result = Scanner::new(pool, svc.clone())
+            .full_scan(&dir_id, |_| {})
+            .unwrap();
         assert_eq!(result.total_files, 2);
         assert_eq!(result.indexed, 2);
         assert_eq!(result.errors, 0);
@@ -924,8 +1156,12 @@ mod tests {
         let schema = crate::search::schema::build_schema();
         let cf = schema.get_field("content").unwrap();
         let parser = tantivy::query::QueryParser::for_index(mgr.index(), vec![cf]);
-        let top = searcher.search(&parser.parse_query("hello").unwrap(),
-            &tantivy::collector::TopDocs::with_limit(10)).unwrap();
+        let top = searcher
+            .search(
+                &parser.parse_query("hello").unwrap(),
+                &tantivy::collector::TopDocs::with_limit(10),
+            )
+            .unwrap();
         assert_eq!(top.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -957,7 +1193,9 @@ mod tests {
             .unwrap();
         }
 
-        let result = Scanner::new(pool, svc.clone()).full_scan(&dir_id, |_| {}).unwrap();
+        let result = Scanner::new(pool, svc.clone())
+            .full_scan(&dir_id, |_| {})
+            .unwrap();
         assert_eq!(result.total_files, N as u64);
         assert_eq!(result.indexed, N as u64, "跨批次不应丢计数: {result:?}");
         assert_eq!(result.errors, 0, "{result:?}");
@@ -965,7 +1203,11 @@ mod tests {
         svc.commit().unwrap();
         let mgr = svc.index_manager.read().unwrap(); // nosemgrep: rust-rwlock-read-unwrap
         let searcher = mgr.reader_fresh().unwrap();
-        assert_eq!(searcher.searcher().num_docs(), N as u64, "所有文件都应写入索引");
+        assert_eq!(
+            searcher.searcher().num_docs(),
+            N as u64,
+            "所有文件都应写入索引"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -980,8 +1222,11 @@ mod tests {
         let (pool, svc, dir_id) = setup_env();
         {
             let c = pool.get().unwrap();
-            c.execute("UPDATE dir_config SET path=?1 WHERE id=?2",
-                rusqlite::params![dir.to_str().unwrap(), dir_id]).unwrap();
+            c.execute(
+                "UPDATE dir_config SET path=?1 WHERE id=?2",
+                rusqlite::params![dir.to_str().unwrap(), dir_id],
+            )
+            .unwrap();
         }
 
         let scanner = Scanner::new(pool, svc.clone());
@@ -1002,8 +1247,12 @@ mod tests {
         let schema = crate::search::schema::build_schema();
         let cf = schema.get_field("content").unwrap();
         let parser = tantivy::query::QueryParser::for_index(mgr.index(), vec![cf]);
-        let top = searcher.search(&parser.parse_query("existing").unwrap(),
-            &tantivy::collector::TopDocs::with_limit(10)).unwrap();
+        let top = searcher
+            .search(
+                &parser.parse_query("existing").unwrap(),
+                &tantivy::collector::TopDocs::with_limit(10),
+            )
+            .unwrap();
         assert_eq!(top.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1044,14 +1293,16 @@ mod watcher_skip_tests {
 mod watcher_dir_tests {
     use super::*;
     use crate::db;
+    use crate::scanner::watcher::{ChangeKind, FileChangeEvent};
     use crate::search::IndexManager;
-    use tantivy::Index;
     use std::sync::Arc;
-    use crate::scanner::watcher::{FileChangeEvent, ChangeKind};
+    use tantivy::Index;
 
     fn setup_env() -> (Pool<SqliteConnectionManager>, Arc<IndexerService>, String) {
-        let pool = r2d2::Pool::builder().max_size(2)
-            .build(r2d2_sqlite::SqliteConnectionManager::memory()).unwrap();
+        let pool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(r2d2_sqlite::SqliteConnectionManager::memory())
+            .unwrap();
         {
             let c = pool.get().unwrap();
             db::run_migrations(&c).unwrap();
@@ -1063,8 +1314,17 @@ mod watcher_dir_tests {
         let svc = Arc::new(IndexerService::new(pool.clone(), im));
         let dir_id = {
             let c = pool.get().unwrap();
-            dir_config::add_dir(&c, std::env::temp_dir().to_str().unwrap(),
-                Some("test-wd"), None, None, None, true).unwrap().id
+            dir_config::add_dir(
+                &c,
+                std::env::temp_dir().to_str().unwrap(),
+                Some("test-wd"),
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+            .id
         };
         (pool, svc, dir_id)
     }
@@ -1083,22 +1343,31 @@ mod watcher_dir_tests {
         let (pool, svc, dir_id) = setup_env();
         {
             let c = pool.get().unwrap();
-            c.execute("UPDATE dir_config SET path=?1 WHERE id=?2",
-                rusqlite::params![dir.to_str().unwrap(), dir_id]).unwrap();
+            c.execute(
+                "UPDATE dir_config SET path=?1 WHERE id=?2",
+                rusqlite::params![dir.to_str().unwrap(), dir_id],
+            )
+            .unwrap();
         }
         let scanner = Scanner::new(pool.clone(), svc);
 
         for kind in [ChangeKind::Create, ChangeKind::Modify] {
-            scanner.handle_event(FileChangeEvent {
-                dir_id: dir_id.clone(),
-                path: subdir.clone(),
-                kind,
-            }).unwrap();
+            scanner
+                .handle_event(FileChangeEvent {
+                    dir_id: dir_id.clone(),
+                    path: subdir.clone(),
+                    kind,
+                })
+                .unwrap();
         }
 
         let c = pool.get().unwrap();
         let gone = crate::db::tracker::get_file_by_path(&c, "新加坡").unwrap();
-        assert!(gone.is_none(), "directory must not be tracked: {:?}", gone.map(|r| (r.path, r.size)));
+        assert!(
+            gone.is_none(),
+            "directory must not be tracked: {:?}",
+            gone.map(|r| (r.path, r.size))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

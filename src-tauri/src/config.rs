@@ -1,10 +1,10 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use fs4::FileExt;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 const CONFIG_DIR: &str = ".link-searcher";
 const CONFIG_FILE: &str = "config.json";
@@ -33,6 +33,24 @@ static KNOWN_CONFIG_HASH: Mutex<Option<String>> = Mutex::new(None);
 /// 本进程**已知**的飞书策略快照：一次外部改动**只有真动了这一块**才需要重启 bot
 /// （bot 启动时把策略读进了内存，不会自己发现文件变了）。
 static KNOWN_LARK: Mutex<Option<LarkIntegration>> = Mutex::new(None);
+
+/// 进程内 `AppConfig` 内存缓存，避免热路径每次加文件锁、读盘、跑迁移。
+/// TTL 较短（2 秒）：足够吸收一次请求里的多次 `load_config()`，又不会让外部
+/// 手改延迟太久 —— 且 `save_config` / `observe_config_content` 会立即刷新缓存。
+/// 缓存以**解析后的 config.json 绝对路径**为键，测试用 `LS_CONFIG_DIR` 切换时
+/// 不会命中旧路径的缓存。
+const CONFIG_CACHE_TTL: Duration = Duration::from_secs(2);
+static CONFIG_CACHE: OnceLock<RwLock<(PathBuf, Arc<AppConfig>, Instant)>> = OnceLock::new();
+
+fn config_cache() -> &'static RwLock<(PathBuf, Arc<AppConfig>, Instant)> {
+    CONFIG_CACHE.get_or_init(|| {
+        RwLock::new((
+            PathBuf::new(),
+            Arc::new(AppConfig::default()),
+            Instant::now() - CONFIG_CACHE_TTL * 2,
+        ))
+    })
+}
 
 /// 配置写锁的守卫：Drop 时释放跨进程锁。
 struct ConfigGuard {
@@ -232,7 +250,12 @@ pub struct EmbedPlan {
 
 impl Default for EmbedPlan {
     fn default() -> Self {
-        Self { batch: 64, conc: 1, tok_per_s: 0.0, updated: 0 }
+        Self {
+            batch: 64,
+            conc: 1,
+            tok_per_s: 0.0,
+            updated: 0,
+        }
     }
 }
 
@@ -660,12 +683,13 @@ pub fn observe_config_content(content: &str) -> Option<ExternalConfigChange> {
         return None;
     }
     let cfg: AppConfig = serde_json::from_str(content).ok()?;
-    let prev = KNOWN_LARK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let prev = KNOWN_LARK.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let lark_changed = prev.as_ref() != Some(&cfg.integrations.lark);
     note_known(content, &cfg.integrations.lark);
+    // 外部手改使缓存失效：下次 load_config() 强制读盘。
+    if let Ok(mut guard) = config_cache().write() {
+        guard.2 = Instant::now() - CONFIG_CACHE_TTL * 2;
+    }
     Some(ExternalConfigChange { lark_changed })
 }
 
@@ -692,7 +716,10 @@ fn write_config_atomic(path: &Path, content: &str) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("config path has no parent: {}", path.display()))?;
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(CONFIG_FILE);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(CONFIG_FILE);
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
 
     // ① 写临时文件（同目录、0600、落盘）
@@ -725,7 +752,9 @@ fn write_config_atomic(path: &Path, content: &str) -> Result<(), String> {
             Err(e) => {
                 last_err = Some(e.to_string());
                 if attempt < 4 {
-                    std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(attempt + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        20 * u64::from(attempt + 1),
+                    ));
                 }
             }
         }
@@ -864,6 +893,26 @@ fn read_config_checked(path: &Path) -> ConfigRead {
 }
 
 pub fn load_config() -> AppConfig {
+    // 热路径先读内存缓存，避免每次加锁、读盘、跑迁移。
+    let path = config_dir().join(CONFIG_FILE);
+    {
+        if let Ok(guard) = config_cache().read() {
+            if guard.0 == path && guard.2.elapsed() < CONFIG_CACHE_TTL {
+                return (*guard.1).clone();
+            }
+        }
+    }
+
+    let cfg = load_config_uncached();
+
+    // 刷新缓存；写失败只记日志，不影响返回值。
+    if let Ok(mut guard) = config_cache().write() {
+        *guard = (path, Arc::new(cfg.clone()), Instant::now());
+    }
+    cfg
+}
+
+fn load_config_uncached() -> AppConfig {
     let _g = lock_config();
     let path = config_dir().join(CONFIG_FILE);
 
@@ -919,12 +968,16 @@ pub fn load_config() -> AppConfig {
 /// saved before the `enabled` flag existed deserialize with everything
 /// disabled; the active selection must stay visible in the enabled set.
 fn reconcile_enabled_active(config: &mut AppConfig) {
-    for active in [&config.active_embedding_model_id, &config.active_llm_model_id] {
+    for active in [
+        &config.active_embedding_model_id,
+        &config.active_llm_model_id,
+    ] {
         if let Some((pid, mid)) = active.split_once(':')
             && let Some(p) = config.providers.iter_mut().find(|p| p.id == pid)
-                && let Some(m) = p.models.iter_mut().find(|m| m.id == mid) {
-                    m.enabled = true;
-                }
+            && let Some(m) = p.models.iter_mut().find(|m| m.id == mid)
+        {
+            m.enabled = true;
+        }
     }
 }
 
@@ -951,7 +1004,10 @@ fn seed_default_embedding_model(config: &mut AppConfig) -> bool {
         return false;
     }
     config.active_embedding_model_id = format!("local:{DEFAULT_LOCAL_EMBEDDING_MODEL}");
-    log::info!("[AI] 默认内置嵌入模型已启用: {}", config.active_embedding_model_id);
+    log::info!(
+        "[AI] 默认内置嵌入模型已启用: {}",
+        config.active_embedding_model_id
+    );
     true
 }
 
@@ -1007,7 +1063,15 @@ fn migrate_legacy_gateways(config: &mut AppConfig) -> bool {
 
 pub fn save_config(config: &AppConfig) -> Result<(), String> {
     let _g = lock_config();
-    write_config_file(config)
+    let result = write_config_file(config);
+    // 写成功后立即刷新缓存，避免「保存后立刻读」读到旧值。
+    if result.is_ok() {
+        let path = config_dir().join(CONFIG_FILE);
+        if let Ok(mut guard) = config_cache().write() {
+            *guard = (path, Arc::new(config.clone()), Instant::now());
+        }
+    }
+    result
 }
 
 /// 删除一个迁移遗留目录（纯逻辑，便于测试）。返回仍需下次重试的路径：
@@ -1071,14 +1135,23 @@ mod tests {
     fn atomic_write_replaces_content_and_leaves_no_tmp() {
         let path = tmp_config_path("atomic");
         write_config_atomic(&path, r#"{"language":"zh"}"#).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"language":"zh"}"#);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"language":"zh"}"#
+        );
 
         // Overwrite an existing file.
         write_config_atomic(&path, r#"{"language":"en"}"#).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"language":"en"}"#);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"language":"en"}"#
+        );
 
         let leftovers = leftover_tmp_files(path.parent().unwrap());
-        assert!(leftovers.is_empty(), "no temp files may remain: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "no temp files may remain: {leftovers:?}"
+        );
     }
 
     /// 替换失败时：目标保持原样，且临时文件被清掉（不留垃圾）。
@@ -1093,7 +1166,10 @@ mod tests {
         assert!(path.is_dir(), "the existing entry must be left untouched");
 
         let leftovers = leftover_tmp_files(path.parent().unwrap());
-        assert!(leftovers.is_empty(), "tmp must be cleaned up: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "tmp must be cleaned up: {leftovers:?}"
+        );
     }
 
     /// 守着手写清单：`KNOWN_CONFIG_KEYS` 一旦与 `AppConfig` 字段脱节，这个测试就红。
@@ -1134,7 +1210,10 @@ mod tests {
             ConfigRead::Recreatable => {}
             _ => panic!("corrupt config must be reported as recreatable"),
         }
-        assert!(!path.exists(), "corrupt file must be moved aside, not truncated in place");
+        assert!(
+            !path.exists(),
+            "corrupt file must be moved aside, not truncated in place"
+        );
 
         let dir = path.parent().unwrap();
         let archived: Vec<String> = std::fs::read_dir(dir)
@@ -1143,9 +1222,16 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains("corrupt"))
             .collect();
-        assert_eq!(archived.len(), 1, "exactly one archive expected: {archived:?}");
+        assert_eq!(
+            archived.len(),
+            1,
+            "exactly one archive expected: {archived:?}"
+        );
         let content = std::fs::read_to_string(dir.join(&archived[0])).unwrap();
-        assert_eq!(content, "{ this is not json", "archive must keep the original bytes");
+        assert_eq!(
+            content, "{ this is not json",
+            "archive must keep the original bytes"
+        );
     }
 
     #[test]
@@ -1160,17 +1246,31 @@ mod tests {
         assert!(migrate_legacy_gateways(&mut config));
         assert_eq!(config.providers.len(), 2);
         assert_eq!(config.providers[0].models.len(), 1);
-        assert_eq!(config.providers[0].models[0].model_type, ModelType::Embedding);
-        assert!(config.providers[0].models[0].enabled, "legacy active model must be enabled");
+        assert_eq!(
+            config.providers[0].models[0].model_type,
+            ModelType::Embedding
+        );
+        assert!(
+            config.providers[0].models[0].enabled,
+            "legacy active model must be enabled"
+        );
         assert_eq!(config.providers[1].models[0].model_type, ModelType::Llm);
-        assert!(config.providers[1].models[0].enabled, "legacy active model must be enabled");
+        assert!(
+            config.providers[1].models[0].enabled,
+            "legacy active model must be enabled"
+        );
         assert!(config.active_embedding_model_id.ends_with(":bge-m3"));
         assert!(config.active_llm_model_id.ends_with(":qwen-7b-instruct"));
     }
 
     #[test]
     fn auto_enable_first_per_type_enables_one_embedding_and_one_llm() {
-        let mk = |id: &str, ty: ModelType| ModelConfig { id: id.into(), model_type: ty, enabled: false, max_output_tokens: None };
+        let mk = |id: &str, ty: ModelType| ModelConfig {
+            id: id.into(),
+            model_type: ty,
+            enabled: false,
+            max_output_tokens: None,
+        };
         let models = vec![
             mk("llm-a", ModelType::Llm),
             mk("emb-a", ModelType::Embedding),
@@ -1179,7 +1279,11 @@ mod tests {
             mk("emb-b", ModelType::Embedding),
         ];
         let out = auto_enable_first_per_type(models);
-        let enabled: Vec<&str> = out.iter().filter(|m| m.enabled).map(|m| m.id.as_str()).collect();
+        let enabled: Vec<&str> = out
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.id.as_str())
+            .collect();
         assert_eq!(enabled, vec!["llm-a", "emb-a"], "first of each role only");
     }
 
@@ -1213,9 +1317,24 @@ mod tests {
                 base_url: "http://x/v1".into(),
                 api_key: String::new(),
                 models: vec![
-                    ModelConfig { id: "m1".into(), model_type: ModelType::Embedding, enabled: false, max_output_tokens: None },
-                    ModelConfig { id: "m2".into(), model_type: ModelType::Llm, enabled: false, max_output_tokens: None },
-                    ModelConfig { id: "m3".into(), model_type: ModelType::Llm, enabled: true, max_output_tokens: None },
+                    ModelConfig {
+                        id: "m1".into(),
+                        model_type: ModelType::Embedding,
+                        enabled: false,
+                        max_output_tokens: None,
+                    },
+                    ModelConfig {
+                        id: "m2".into(),
+                        model_type: ModelType::Llm,
+                        enabled: false,
+                        max_output_tokens: None,
+                    },
+                    ModelConfig {
+                        id: "m3".into(),
+                        model_type: ModelType::Llm,
+                        enabled: true,
+                        max_output_tokens: None,
+                    },
                 ],
             }],
             active_embedding_model_id: "p1:m1".into(),
@@ -1245,7 +1364,10 @@ mod tests {
         std::fs::create_dir_all(&current).unwrap();
         std::fs::write(old.join("data.db"), b"x").unwrap();
 
-        assert!(try_cleanup(&old, &current).is_none(), "stale dir must be deleted");
+        assert!(
+            try_cleanup(&old, &current).is_none(),
+            "stale dir must be deleted"
+        );
         assert!(!old.exists(), "old dir should be gone");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1271,7 +1393,12 @@ mod tests {
             name: "x".into(),
             base_url: "http://x/v1".into(),
             api_key: String::new(),
-            models: vec![ModelConfig { id: "m1".into(), model_type: ModelType::Embedding, enabled: false, max_output_tokens: None }],
+            models: vec![ModelConfig {
+                id: "m1".into(),
+                model_type: ModelType::Embedding,
+                enabled: false,
+                max_output_tokens: None,
+            }],
         };
         assert!(provider.find_model("m1").is_some());
         assert!(provider.find_model("ghost").is_none());
@@ -1284,7 +1411,10 @@ mod tests {
         let legacy = r#"{"data_dir":"/tmp/x"}"#;
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
         let lark = cfg.integrations.lark;
-        assert!(!lark.enabled, "默认必须是关（与 web_api_enabled 的默认开刻意相反）");
+        assert!(
+            !lark.enabled,
+            "默认必须是关（与 web_api_enabled 的默认开刻意相反）"
+        );
         assert!(lark.require_p2p, "默认必须要求私聊");
         assert!(lark.allowed_users.is_empty(), "默认空名单＝拒绝全部");
         assert!(lark.allowed_chats.is_empty());
@@ -1295,7 +1425,10 @@ mod tests {
         let partial = r#"{"integrations":{"lark":{"enabled":true}}}"#;
         let cfg: AppConfig = serde_json::from_str(partial).unwrap();
         assert!(cfg.integrations.lark.enabled);
-        assert!(cfg.integrations.lark.require_p2p, "未给的字段必须退回安全默认");
+        assert!(
+            cfg.integrations.lark.require_p2p,
+            "未给的字段必须退回安全默认"
+        );
 
         // 往返保住。
         let json = serde_json::to_string(&AppConfig::default()).unwrap();
@@ -1342,7 +1475,10 @@ mod tests {
             ..LarkIntegration::default()
         }
         .sanitized();
-        assert_eq!(lark.allowed_users, vec!["ou_a".to_string(), "ou_b".to_string()]);
+        assert_eq!(
+            lark.allowed_users,
+            vec!["ou_a".to_string(), "ou_b".to_string()]
+        );
         assert!(lark.allowed_chats.is_empty());
         assert_eq!(lark.export_allow_dirs, vec!["/tmp/a".to_string()]);
         assert_eq!(lark.pairing_expires_at, 0, "没在配对就不该留下截止时刻");
@@ -1379,18 +1515,30 @@ mod tests {
 
         assert!(a.try_lock_exclusive().is_ok(), "第一个句柄应拿到锁");
         assert!(
-            !try_lock_with(Some(&b), Duration::from_millis(60), Duration::from_millis(10)),
+            !try_lock_with(
+                Some(&b),
+                Duration::from_millis(60),
+                Duration::from_millis(10)
+            ),
             "对方持锁期间必须有界等待后返回 false（降级），而不是无限等"
         );
         a.unlock().unwrap();
         assert!(
-            try_lock_with(Some(&b), Duration::from_millis(300), Duration::from_millis(10)),
+            try_lock_with(
+                Some(&b),
+                Duration::from_millis(300),
+                Duration::from_millis(10)
+            ),
             "对方释放后应能拿到"
         );
         let _ = b.unlock();
 
         // 拿不到句柄（例如目录不可建）＝ 降级，绝不能死锁。
-        assert!(!try_lock_with(None, Duration::ZERO, Duration::from_millis(5)));
+        assert!(!try_lock_with(
+            None,
+            Duration::ZERO,
+            Duration::from_millis(5)
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

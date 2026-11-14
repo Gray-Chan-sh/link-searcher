@@ -23,23 +23,64 @@ pub mod webapi;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use crate::commands::backup::{apply_restore, delete_backup, export_backup, get_backup_status, get_dead_dirs, list_backups, plan_restore, preview_remap, remap_dir, remove_dir_with_files, restore_backup, restore_from_zip, trigger_backup, verify_backup};
-use crate::commands::ai::{ai_capabilities, ai_topic_clusters, ask_documents, cancel_ai_request, conversation_ask, conversation_ask_stream, create_chat_session, delete_chat_session, export_chat_session, export_chat_session_json, get_ai_events, get_system_prompts, get_turn_ai_events, list_chat_sessions, load_chat_session, rename_chat_session, save_chat_session, smart_search, smart_search_stream, summarize_file, test_ai_gateway};
-use crate::commands::config::{add_provider, delete_provider, get_config, migrate_data, preview_embedding_switch, refresh_provider_models, restart_app, set_active_model, test_provider, update_config, update_provider};
-use crate::commands::dirs::{add_dir, get_dir_children, get_dir_tree, list_dirs, remove_dir, update_dir};
-use crate::commands::files::{download_files, export_file_text, get_duplicates, get_file, get_file_preview, list_dir_entries, list_files, list_files_db, open_file, open_path, preview_file, preview_file_by_path, resolve_file_path, reveal_in_folder, reveal_path};
-use crate::commands::index::{backfill_audio_timeline, backfill_chunk_embeddings, backfill_embeddings, backfill_quality, cancel_scan, check_embedding_consistency, claim_legacy_embeddings, check_index_health, check_index_integrity, get_index_errors, get_index_status, get_quality_summary, heal_index_integrity, quality_audit, re_extract_file, re_extract_low_quality, rebuild_embeddings, rebuild_index, reextract_missing_content, reindex_file, reindex_files, restore_files, retry_failed_files, trigger_scan, verify_index_content, verify_legacy_embeddings};
-use crate::commands::lark::{get_lark_bindings, get_lark_config, get_lark_status, lark_bind_cancel, lark_bind_dismiss, lark_bind_start, lark_bind_status, lark_pairing_cancel, lark_pairing_start, lark_restart, lark_self_check, set_lark_config};
-use crate::commands::search::{clear_search_history, export_search_results, get_browse_file_types, get_file_type_stats, get_search_history, refine_search, search, search_file_ids_only, search_file_paths, search_tree_prune, suggest};
+use crate::commands::ai::{
+    ai_capabilities, ai_topic_clusters, ask_documents, cancel_ai_request, conversation_ask,
+    conversation_ask_stream, create_chat_session, delete_chat_session, export_chat_session,
+    export_chat_session_json, get_ai_events, get_system_prompts, get_turn_ai_events,
+    list_chat_sessions, load_chat_session, rename_chat_session, save_chat_session, smart_search,
+    smart_search_stream, summarize_file, test_ai_gateway,
+};
+use crate::commands::backup::{
+    apply_restore, delete_backup, export_backup, get_backup_status, get_dead_dirs, list_backups,
+    plan_restore, preview_remap, remap_dir, remove_dir_with_files, restore_backup,
+    restore_from_zip, trigger_backup, verify_backup,
+};
+use crate::commands::bge::{check_bge_installed, install_bge};
+use crate::commands::config::{
+    add_provider, delete_provider, get_config, migrate_data, preview_embedding_switch,
+    refresh_provider_models, restart_app, set_active_model, test_provider, update_config,
+    update_provider,
+};
+use crate::commands::dirs::{
+    add_dir, get_dir_children, get_dir_tree, list_dirs, remove_dir, update_dir,
+};
+use crate::commands::files::{
+    download_files, export_file_text, get_duplicates, get_file, get_file_preview, list_dir_entries,
+    list_files, list_files_db, open_file, open_path, preview_file, preview_file_by_path,
+    resolve_file_path, reveal_in_folder, reveal_path,
+};
+use crate::commands::index::{
+    backfill_audio_timeline, backfill_chunk_embeddings, backfill_embeddings, backfill_quality,
+    cancel_scan, check_embedding_consistency, check_index_health, check_index_integrity,
+    claim_legacy_embeddings, get_index_errors, get_index_status, get_quality_summary,
+    heal_index_integrity, quality_audit, re_extract_file, re_extract_low_quality,
+    rebuild_embeddings, rebuild_index, reextract_missing_content, reindex_file, reindex_files,
+    restore_files, retry_failed_files, trigger_scan, verify_index_content,
+    verify_legacy_embeddings,
+};
+use crate::commands::lark::{
+    get_lark_bindings, get_lark_config, get_lark_status, lark_bind_cancel, lark_bind_dismiss,
+    lark_bind_start, lark_bind_status, lark_pairing_cancel, lark_pairing_start, lark_restart,
+    lark_self_check, set_lark_config,
+};
+use crate::commands::logs::{clear_logs, get_logs, list_session_logs, log_slow_invoke};
+use crate::commands::performance::{
+    auto_optimize, detect_hardware, get_performance_profile, set_performance_tier,
+};
+use crate::commands::rerank::check_rerank_installed;
+use crate::commands::search::{
+    clear_search_history, export_search_results, get_browse_file_types, get_file_type_stats,
+    get_search_history, refine_search, search, search_file_ids_only, search_file_paths,
+    search_tree_prune, suggest,
+};
 use crate::commands::settings::{
     autostart_state, get_settings, get_version, set_autostart, update_settings,
 };
+use crate::commands::tesseract::{
+    check_dependencies, check_tesseract, get_file_type_support, get_unsupported_ext_stats,
+    list_ocr_engines, test_ocr_engine,
+};
 use crate::commands::webapi::{web_session_logout, web_session_status};
-use crate::commands::performance::{detect_hardware, auto_optimize, get_performance_profile, set_performance_tier};
-use crate::commands::logs::{clear_logs, get_logs, list_session_logs, log_slow_invoke};
-use crate::commands::bge::{check_bge_installed, install_bge};
-use crate::commands::rerank::check_rerank_installed;
-use crate::commands::tesseract::{check_dependencies, check_tesseract, get_file_type_support, get_unsupported_ext_stats, list_ocr_engines, test_ocr_engine};
 use crate::deps::commands::{
     cancel_dep_install, check_dep_updates, dep_install_status, get_setup_status, install_dep,
     rollback_dep, upgrade_dep,
@@ -65,7 +106,9 @@ fn restore_dock_icon() {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let data = NSData::with_bytes(include_bytes!("../icons/icon.png"));
     if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
         unsafe {
@@ -97,7 +140,10 @@ fn run_with_config(app_config: config::AppConfig) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(app_config);
 
     // MCP plugin — debug-only AI agent integration.
@@ -596,6 +642,11 @@ get_dir_children,
                 // 分配失败直接 abort 或换页拖垮整机。
                 crate::load::start_supervisor(db_pool.clone());
 
+                // 若上次重建索引中途崩溃，在这里完成或回滚，避免 DB 与 Tantivy 目录失步。
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = crate::commands::index::recover_interrupted_rebuild(&state);
+                }
+
                 log::info!("[STARTUP] 开始扫描 {} 个目录", dirs.len());
                 slog.write_line(&format!("[STARTUP] 开始扫描 {} 个目录", dirs.len()));
                 for dir in &dirs {
@@ -828,7 +879,9 @@ get_dir_children,
                     //（bus daemon 按决策**留着复用**，不在这里动它）。
                     lark_bot::stop_watchdog();
                     lark_bot::shutdown();
-                    if let Some(token) = app_handle.try_state::<tokio_util::sync::CancellationToken>() {
+                    if let Some(token) =
+                        app_handle.try_state::<tokio_util::sync::CancellationToken>()
+                    {
                         token.cancel();
                         log::info!("[SHUTDOWN] Web API server shutdown signal sent");
                     }

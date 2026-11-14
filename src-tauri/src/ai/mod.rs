@@ -86,13 +86,17 @@ pub fn cached_embed(text: &str) -> Option<Vec<f32>> {
         return embed(text);
     }
     {
-        let mut cache = query_embed_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = query_embed_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(v) = cache.get(&key) {
             return Some(v);
         }
     }
     let v = embed(text)?;
-    let mut cache = query_embed_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = query_embed_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     cache.insert(key, v.clone());
     Some(v)
 }
@@ -182,7 +186,8 @@ impl ActiveEndpoint {
             .and_then(|rest| rest.split(['/', ':']).next())
             .unwrap_or("");
         let is_local = ["localhost", "127.0.0.1", "0.0.0.0", "::1"]
-            .iter().any(|l| host.eq_ignore_ascii_case(l));
+            .iter()
+            .any(|l| host.eq_ignore_ascii_case(l));
         if url.starts_with("http://") && !is_local {
             Some(self)
         } else {
@@ -204,7 +209,10 @@ impl ActiveEndpoint {
 
 /// Resolve the endpoint for a model role from the active selection
 /// (`provider_id:model_id`). Returns None when unconfigured or dangling.
-fn resolve_active_endpoint(cfg: &crate::config::AppConfig, kind: ModelType) -> Option<ActiveEndpoint> {
+fn resolve_active_endpoint(
+    cfg: &crate::config::AppConfig,
+    kind: ModelType,
+) -> Option<ActiveEndpoint> {
     let active_id = match kind {
         ModelType::Embedding => &cfg.active_embedding_model_id,
         ModelType::Llm => &cfg.active_llm_model_id,
@@ -295,7 +303,9 @@ pub fn validate_gateway_url(url: &str) -> Result<(), String> {
             }
         };
         if is_link_local {
-            return Err(format!("拒绝链路本地地址（常为云元数据服务，SSRF 风险）: {url}"));
+            return Err(format!(
+                "拒绝链路本地地址（常为云元数据服务，SSRF 风险）: {url}"
+            ));
         }
     }
     Ok(())
@@ -312,15 +322,24 @@ pub fn validate_gateway_url(url: &str) -> Result<(), String> {
 /// the upstream apply its own default.
 fn detected_max_tokens() -> Option<u32> {
     let cfg = crate::config::load_config();
-    let (pid, mid) = cfg.active_llm_model_id.split_once(':').unwrap_or(("", &cfg.active_llm_model_id));
-    let detected = cfg.providers.iter()
+    let (pid, mid) = cfg
+        .active_llm_model_id
+        .split_once(':')
+        .unwrap_or(("", &cfg.active_llm_model_id));
+    let detected = cfg
+        .providers
+        .iter()
         .find(|p| p.id == pid)
         .and_then(|p| p.models.iter().find(|m| m.id == mid))
         .and_then(|m| m.max_output_tokens);
     log::debug!(
         "[AI] max_tokens={:?} (source={})",
         detected,
-        if detected.is_some() { "detected" } else { "none->omit" }
+        if detected.is_some() {
+            "detected"
+        } else {
+            "none->omit"
+        }
     );
     detected
 }
@@ -336,13 +355,35 @@ fn active_max_tokens() -> u32 {
 pub fn classify_model_by_name(id: &str) -> ModelType {
     let lower = id.to_lowercase();
     const EMBED_HINTS: &[&str] = &[
-        "embed", "text-embedding", "bge", "minilm", "e5-", "gte-", "nomic-embed",
-        "jina-embeddings", "mxbai-embed", "all-minilm",
+        "embed",
+        "text-embedding",
+        "bge",
+        "minilm",
+        "e5-",
+        "gte-",
+        "nomic-embed",
+        "jina-embeddings",
+        "mxbai-embed",
+        "all-minilm",
     ];
     const RERANK_HINTS: &[&str] = &["reranker", "rerank", "cross-encoder"];
     const LLM_HINTS: &[&str] = &[
-        "instruct", "chat", "llm", "gpt", "qwen", "deepseek", "gemma", "llama", "mistral",
-        "mixtral", "yi-", "glm", "phi", "command-r", "claude", "gemini",
+        "instruct",
+        "chat",
+        "llm",
+        "gpt",
+        "qwen",
+        "deepseek",
+        "gemma",
+        "llama",
+        "mistral",
+        "mixtral",
+        "yi-",
+        "glm",
+        "phi",
+        "command-r",
+        "claude",
+        "gemini",
     ];
     // Rerank 必须先判：`bge-reranker-v2-m3` 含 "bge"，若先跑 EMBED_HINTS 会被
     // 误判为嵌入模型，用户在设置页就会把它选进"嵌入模型"下拉框并调用失败。
@@ -381,7 +422,12 @@ pub fn embedding_enabled() -> bool {
         let model_name = local_embed::local_model_dir_name(model_id).unwrap_or("bge-large-zh-v1.5");
         let ready = local_embed::bge_model_ready(&cfg.data_dir, model_name);
         if LOGGED.set(()).is_ok() {
-            log::info!("[AI] embed: model={} local={} ready={}", model_id, is_local, ready);
+            log::info!(
+                "[AI] embed: model={} local={} ready={}",
+                model_id,
+                is_local,
+                ready
+            );
         }
         return ready;
     }
@@ -420,10 +466,16 @@ pub struct ChannelStatus {
 
 impl ChannelStatus {
     fn pass(detail: impl Into<String>) -> Self {
-        Self { ok: true, detail: detail.into() }
+        Self {
+            ok: true,
+            detail: detail.into(),
+        }
     }
     fn fail(detail: impl Into<String>) -> Self {
-        Self { ok: false, detail: detail.into() }
+        Self {
+            ok: false,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -472,7 +524,8 @@ pub fn preflight_channels() -> ChannelHealth {
             log::warn!("[AI] 预检 {kind}: 不可用 —— {}", st.detail);
         }
     }
-    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), health.clone()));
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((std::time::Instant::now(), health.clone()));
     health
 }
 
@@ -496,8 +549,8 @@ pub fn rerank_reachable() -> bool {
 fn quick_probe_embedding() -> ChannelStatus {
     let cfg = crate::config::load_config();
     if crate::config::is_local_embedding_model(&cfg.active_embedding_model_id) {
-        let model_name =
-            local_embed::local_model_dir_name(&cfg.active_embedding_model_id).unwrap_or("bge-large-zh-v1.5");
+        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id)
+            .unwrap_or("bge-large-zh-v1.5");
         return if local_embed::bge_model_ready(&cfg.data_dir, model_name) {
             ChannelStatus::pass(format!("内置 {model_name}"))
         } else {
@@ -515,7 +568,11 @@ fn quick_probe_embedding() -> ChannelStatus {
             // 200 但空向量/坏 JSON 也算不可用（否则"语义通道"看起来是通的）。
             let dim = serde_json::from_str::<serde_json::Value>(&raw)
                 .ok()
-                .and_then(|v| v.pointer("/data/0/embedding").and_then(|e| e.as_array()).map(|a| a.len()))
+                .and_then(|v| {
+                    v.pointer("/data/0/embedding")
+                        .and_then(|e| e.as_array())
+                        .map(|a| a.len())
+                })
                 .unwrap_or(0);
             if dim == 0 {
                 ChannelStatus::fail(format!("响应异常：{target} 未返回向量"))
@@ -552,7 +609,10 @@ fn quick_probe_rerank() -> ChannelStatus {
             if n == documents.len() {
                 ChannelStatus::pass(format!("{target}（{n} 条打分）"))
             } else {
-                ChannelStatus::fail(format!("响应异常：{target} 返回 {n} 条，期望 {}", documents.len()))
+                ChannelStatus::fail(format!(
+                    "响应异常：{target} 返回 {n} 条，期望 {}",
+                    documents.len()
+                ))
             }
         }
         Err(e) => ChannelStatus::fail(format!("{e}（{target}）")),
@@ -576,7 +636,9 @@ fn llm_unavailable_reason_for(cfg: &crate::config::AppConfig) -> Option<&'static
     let Some(_provider) = cfg.providers.iter().find(|p| p.id == provider_id) else {
         return Some("当前使用的 LLM 网关已被删除，请在设置页重新选择");
     };
-    let model_exists = cfg.providers.iter()
+    let model_exists = cfg
+        .providers
+        .iter()
         .filter(|p| p.id == provider_id)
         .flat_map(|p| p.models.iter())
         .any(|m| m.id == model_id);
@@ -660,7 +722,12 @@ pub fn embed_batched(texts: &[String], batch_size: usize) -> Vec<Option<Vec<f32>
         last_plan_for(&key)
             .unwrap_or_else(|| crate::config::load_embed_plan(&key).unwrap_or_default())
     } else {
-        crate::config::EmbedPlan { batch: batch_size, conc: 1, tok_per_s: 0.0, updated: 0 }
+        crate::config::EmbedPlan {
+            batch: batch_size,
+            conc: 1,
+            tok_per_s: 0.0,
+            updated: 0,
+        }
     };
 
     let (out, sample) = embed_batched_remote(&ep, texts, plan);
@@ -671,7 +738,11 @@ pub fn embed_batched(texts: &[String], batch_size: usize) -> Vec<Option<Vec<f32>
         sample.errors
     );
 
-    let effective = if adaptive { next_embed_plan(plan, sample) } else { plan };
+    let effective = if adaptive {
+        next_embed_plan(plan, sample)
+    } else {
+        plan
+    };
     if adaptive && plan_should_persist(plan, effective) {
         crate::config::save_embed_plan(&key, effective);
     }
@@ -761,8 +832,13 @@ pub fn next_embed_plan(
     } else if sample.tok_per_s < prev.tok_per_s * 0.9 {
         // Real regression: step back one notch — batch first, then concurrency.
         if prev.batch > EMBED_BATCH_MIN {
-            let shrunk = round_up_8((prev.batch as f32 * SHRINK_RATIO) as usize).max(EMBED_BATCH_MIN);
-            next.batch = if shrunk < prev.batch { shrunk } else { prev.batch.saturating_sub(8).max(EMBED_BATCH_MIN) };
+            let shrunk =
+                round_up_8((prev.batch as f32 * SHRINK_RATIO) as usize).max(EMBED_BATCH_MIN);
+            next.batch = if shrunk < prev.batch {
+                shrunk
+            } else {
+                prev.batch.saturating_sub(8).max(EMBED_BATCH_MIN)
+            };
         } else if prev.conc > EMBED_CONC_MIN {
             next.conc = prev.conc - 1;
         }
@@ -787,15 +863,38 @@ fn embed_read_timeout_secs(batch: usize) -> u64 {
     (batch as u64 * 3).clamp(60, 900)
 }
 
+const EMBED_ADAPTIVE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+static EMBED_ADAPTIVE_CACHE: OnceLock<Mutex<Option<(bool, std::time::Instant)>>> = OnceLock::new();
+
+fn embed_adaptive_cache() -> &'static Mutex<Option<(bool, std::time::Instant)>> {
+    EMBED_ADAPTIVE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
 /// Whether the adaptive remote path is enabled. Precedence: env
 /// `LINK_SEARCHER_EMBED_ADAPTIVE` > setting `embed_adaptive` > default on.
 fn embed_adaptive_enabled() -> bool {
+    // 环境变量始终优先且不走缓存（便于评测/调试时即时切换）。
     if let Ok(v) = std::env::var("LINK_SEARCHER_EMBED_ADAPTIVE") {
-        return !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off");
+        return !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        );
     }
+
+    // 热路径读内存缓存，避免每次新建 r2d2::Pool。
+    {
+        if let Ok(guard) = embed_adaptive_cache().lock() {
+            if let Some((val, ts)) = guard.as_ref() {
+                if ts.elapsed() < EMBED_ADAPTIVE_TTL {
+                    return *val;
+                }
+            }
+        }
+    }
+
     let data_dir = crate::config::load_config().data_dir;
     let db_path = data_dir.join("data.db");
-    crate::db::get_pool(&db_path.to_string_lossy())
+    let val = crate::db::get_pool(&db_path.to_string_lossy())
         .ok()
         .and_then(|pool| {
             pool.get().ok().and_then(|conn| {
@@ -807,8 +906,18 @@ fn embed_adaptive_enabled() -> bool {
                 .ok()
             })
         })
-        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
-        .unwrap_or(true)
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(true);
+
+    if let Ok(mut guard) = embed_adaptive_cache().lock() {
+        *guard = Some((val, std::time::Instant::now()));
+    }
+    val
 }
 
 /// Last plan used by the remote path, for the index-status progress line.
@@ -829,7 +938,10 @@ pub fn embed_plan_summary() -> Option<String> {
     let guard = last_plan().lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map(|(key, p)| {
         let model = key.split('|').nth(1).unwrap_or(key.as_str());
-        format!("{model} batch={} 并发={} 峰值={:.0}tok/s", p.batch, p.conc, p.tok_per_s)
+        format!(
+            "{model} batch={} 并发={} 峰值={:.0}tok/s",
+            p.batch, p.conc, p.tok_per_s
+        )
     })
 }
 
@@ -883,14 +995,22 @@ fn embed_one_remote(
             .and_then(|body| serde_json::from_str::<Resp>(&body).map_err(|e| e.to_string()));
         match parsed {
             Ok(resp) => {
-                let mut by_index: HashMap<usize, Vec<f32>> =
-                    resp.data.into_iter().map(|e| (e.index, e.embedding)).collect();
-                let vecs = texts.iter().enumerate().map(|(i, _)| by_index.remove(&i)).collect();
+                let mut by_index: HashMap<usize, Vec<f32>> = resp
+                    .data
+                    .into_iter()
+                    .map(|e| (e.index, e.embedding))
+                    .collect();
+                let vecs = texts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| by_index.remove(&i))
+                    .collect();
                 let tokens = resp.usage.map(|u| u.total_tokens).unwrap_or(0);
                 return Ok((vecs, tokens));
             }
             Err(e) if attempt < 3 => {
-                let backoff = std::time::Duration::from_millis(400 * attempt as u64 * attempt as u64);
+                let backoff =
+                    std::time::Duration::from_millis(400 * attempt as u64 * attempt as u64);
                 log::warn!("[AI] embeddings 请求失败(第 {attempt} 次): {e}; {backoff:?} 后重试");
                 std::thread::sleep(backoff);
             }
@@ -916,7 +1036,8 @@ fn embed_batched_remote(
 
     let next = std::sync::atomic::AtomicUsize::new(0);
     let errors = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<(Vec<Option<Vec<f32>>>, u64)>>> = Mutex::new(vec![None; n_chunks]);
+    let results: Mutex<Vec<Option<(Vec<Option<Vec<f32>>>, u64)>>> =
+        Mutex::new(vec![None; n_chunks]);
 
     let workers = conc.min(n_chunks).max(1);
     std::thread::scope(|scope| {
@@ -932,9 +1053,8 @@ fn embed_batched_remote(
                     }));
                     match result {
                         Ok(Ok((vecs, tokens))) => {
-                            results
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())[i] = Some((vecs, tokens));
+                            results.lock().unwrap_or_else(|e| e.into_inner())[i] =
+                                Some((vecs, tokens));
                         }
                         Ok(Err(e)) => {
                             log::warn!("[AI] embeddings 分块 {i} 失败: {e}");
@@ -966,7 +1086,11 @@ fn embed_batched_remote(
     out.truncate(texts.len());
 
     let chars: usize = texts.iter().map(|t| t.chars().count()).sum();
-    let units = if total_tokens > 0 { total_tokens as f64 } else { chars as f64 };
+    let units = if total_tokens > 0 {
+        total_tokens as f64
+    } else {
+        chars as f64
+    };
     let sample = EmbedSample {
         tok_per_s: (units / elapsed) as f32,
         items: texts.len(),
@@ -978,7 +1102,8 @@ fn embed_batched_remote(
 pub fn embed_batch(texts: &[String]) -> Vec<Option<Vec<f32>>> {
     let cfg = crate::config::load_config();
     if crate::config::is_local_embedding_model(&cfg.active_embedding_model_id) {
-        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id).unwrap_or("bge-large-zh-v1.5");
+        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id)
+            .unwrap_or("bge-large-zh-v1.5");
         if local_embed::bge_model_ready(&cfg.data_dir, model_name) {
             let _ = local_embed::init_local_embedder(&cfg.data_dir, model_name);
             return local_embed::embed_batch_local(texts);
@@ -1091,7 +1216,11 @@ pub fn rerank(query: &str, passages: &[String]) -> Option<Vec<f32>> {
         relevance_score: f32,
     }
 
-    let body = Req { model: &ep.model_id, query, documents: passages };
+    let body = Req {
+        model: &ep.model_id,
+        query,
+        documents: passages,
+    };
     let req_body = serde_json::to_string(&body).unwrap_or_default();
     let send_result = build_agent()
         .post(&url)
@@ -1129,14 +1258,18 @@ pub fn rerank(query: &str, passages: &[String]) -> Option<Vec<f32>> {
 pub fn embed(text: &str) -> Option<Vec<f32>> {
     let cfg = crate::config::load_config();
     if crate::config::is_local_embedding_model(&cfg.active_embedding_model_id) {
-        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id).unwrap_or("bge-large-zh-v1.5");
+        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id)
+            .unwrap_or("bge-large-zh-v1.5");
         if local_embed::bge_model_ready(&cfg.data_dir, model_name) {
             let _ = local_embed::init_local_embedder(&cfg.data_dir, model_name);
             return local_embed::embed_query_local(text);
         }
         return None;
     }
-    embed_batch(&[text.to_string()]).into_iter().next().flatten()
+    embed_batch(&[text.to_string()])
+        .into_iter()
+        .next()
+        .flatten()
 }
 
 /// Brute-force cosine scan over ALL stored embeddings.
@@ -1172,8 +1305,7 @@ pub fn vector_scan_with_query_emb(
         return Ok(Vec::new());
     };
     let t_load = std::time::Instant::now();
-    let all = crate::db::tracker::get_all_embeddings(conn, Some(&fp))
-        .map_err(|e| e.to_string())?;
+    let all = crate::db::tracker::get_all_embeddings(conn, Some(&fp)).map_err(|e| e.to_string())?;
     let load_ms = t_load.elapsed().as_millis();
     let all_count = all.len();
     let t_score = std::time::Instant::now();
@@ -1230,16 +1362,21 @@ pub fn chunk_vector_scan_with_query_emb(
         return Ok(Vec::new());
     };
     let t_load = std::time::Instant::now();
-    let all = crate::db::tracker::get_all_chunk_embeddings(conn, Some(&fp))
-        .map_err(|e| e.to_string())?;
+    let all =
+        crate::db::tracker::get_all_chunk_embeddings(conn, Some(&fp)).map_err(|e| e.to_string())?;
     let load_ms = t_load.elapsed().as_millis();
     let all_count = all.len();
     let t_score = std::time::Instant::now();
     let results = chunk_vector_scan_impl(query_emb, &all, threshold, top_k, release_top_k);
     let score_ms = t_score.elapsed().as_millis();
     let above = results.iter().filter(|(_, _, s)| *s >= threshold).count();
-    log::info!("[AI]   chunk_vector: {} emb, {} above {:.2} (+{} released, top {top_k}) timing: load={load_ms}ms score={score_ms}ms",
-        all_count, above, threshold, results.len() - above);
+    log::info!(
+        "[AI]   chunk_vector: {} emb, {} above {:.2} (+{} released, top {top_k}) timing: load={load_ms}ms score={score_ms}ms",
+        all_count,
+        above,
+        threshold,
+        results.len() - above
+    );
     Ok(results)
 }
 
@@ -1259,8 +1396,9 @@ fn chunk_vector_scan_impl(
         .map(|(md5, idx, vec)| (md5.clone(), *idx, cosine(query_emb, vec)))
         .collect();
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    let (strong, weak): (Vec<_>, Vec<_>) =
-        scored.into_iter().partition(|(_, _, sim)| *sim >= threshold);
+    let (strong, weak): (Vec<_>, Vec<_>) = scored
+        .into_iter()
+        .partition(|(_, _, sim)| *sim >= threshold);
     let mut results = strong;
     if release_top_k > 0 && results.is_empty() {
         results.extend(weak.into_iter().take(release_top_k));
@@ -1295,7 +1433,11 @@ pub fn chunk_vector_scan_for_md5s(
     let above = results.iter().filter(|(_, _, s)| *s >= threshold).count();
     log::info!(
         "[AI]   chunk_vector(funnel): {} md5s -> {} chunk emb scanned, {} above {:.2} (+{} released, top {top_k}) timing: load={load_ms}ms score={score_ms}ms",
-        md5s.len(), scanned, above, threshold, results.len() - above
+        md5s.len(),
+        scanned,
+        above,
+        threshold,
+        results.len() - above
     );
     Ok(results)
 }
@@ -1345,25 +1487,44 @@ fn classify_llm_error(body: &str) -> LlmErrorKind {
     // Context first: such bodies frequently mention `max_tokens` as well, and
     // shrinking `max_tokens` would never fix a too-long input.
     const CTX: &[&str] = &[
-        "context length", "context_length", "context window", "maximum context",
-        "max context", "too many tokens", "prompt is too long", "prompt too long",
-        "reduce the length", "max_seq_len", "sequence length", "input is too long",
+        "context length",
+        "context_length",
+        "context window",
+        "maximum context",
+        "max context",
+        "too many tokens",
+        "prompt is too long",
+        "prompt too long",
+        "reduce the length",
+        "max_seq_len",
+        "sequence length",
+        "input is too long",
         "exceeds the maximum number of tokens",
     ];
     if CTX.iter().any(|k| lower.contains(k)) {
         return LlmErrorKind::ContextLimit;
     }
     const OUT: &[&str] = &[
-        "max_tokens", "max_output_tokens", "max output tokens", "maximum output tokens",
-        "max_completion_tokens", "completion tokens",
+        "max_tokens",
+        "max_output_tokens",
+        "max output tokens",
+        "maximum output tokens",
+        "max_completion_tokens",
+        "completion tokens",
     ];
     if OUT.iter().any(|k| lower.contains(k)) {
         return LlmErrorKind::OutputLimit;
     }
     const UP: &[&str] = &[
-        "no provider supported", "has no provider", "no available provider",
-        "model not found", "model_not_found", "no such model", "no healthy upstream",
-        "upstream", "bad gateway",
+        "no provider supported",
+        "has no provider",
+        "no available provider",
+        "model not found",
+        "model_not_found",
+        "no such model",
+        "no healthy upstream",
+        "upstream",
+        "bad gateway",
     ];
     if UP.iter().any(|k| lower.contains(k)) {
         return LlmErrorKind::UpstreamUnavailable;
@@ -1413,8 +1574,18 @@ pub fn chat_with_timeout(system: &str, user: &str, read_timeout_secs: u64) -> Op
     let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
 
     let messages = vec![
-        ChatMsg { role: "system".into(), content: system.into(), reasoning: None, reasoning_content: None },
-        ChatMsg { role: "user".into(), content: user.into(), reasoning: None, reasoning_content: None },
+        ChatMsg {
+            role: "system".into(),
+            content: system.into(),
+            reasoning: None,
+            reasoning_content: None,
+        },
+        ChatMsg {
+            role: "user".into(),
+            content: user.into(),
+            reasoning: None,
+            reasoning_content: None,
+        },
     ];
     log::info!(
         "[AI]   → LLM: model={} chars={}",
@@ -1519,7 +1690,9 @@ pub fn chat_with_timeout(system: &str, user: &str, read_timeout_secs: u64) -> Op
                 if !c.message.content.is_empty() {
                     Some(c.message.content)
                 } else {
-                    c.message.reasoning.filter(|r| !r.is_empty())
+                    c.message
+                        .reasoning
+                        .filter(|r| !r.is_empty())
                         .or_else(|| c.message.reasoning_content.filter(|r| !r.is_empty()))
                 }
             });
@@ -1647,8 +1820,18 @@ pub fn chat_stream_cancellable(
     // retry loop runs only before any delta is emitted, so a retry can never
     // duplicate streamed text.
     let messages = vec![
-        ChatMsg { role: "system".into(), content: system.into(), reasoning: None, reasoning_content: None },
-        ChatMsg { role: "user".into(), content: user.into(), reasoning: None, reasoning_content: None },
+        ChatMsg {
+            role: "system".into(),
+            content: system.into(),
+            reasoning: None,
+            reasoning_content: None,
+        },
+        ChatMsg {
+            role: "user".into(),
+            content: user.into(),
+            reasoning: None,
+            reasoning_content: None,
+        },
     ];
     let mut max_tokens = detected_max_tokens();
     let mut tried: Vec<Option<u32>> = vec![max_tokens];
@@ -1801,14 +1984,17 @@ pub fn chat_stream_cancellable(
                     finish_reason = Some(fr.to_string());
                 }
                 let text = parsed
-                    .and_then(|r| r.choices.into_iter().next().and_then(|c| {
-                        if !c.message.content.is_empty() {
-                            Some(c.message.content)
-                        } else {
-                            c.message.reasoning.filter(|r| !r.is_empty())
-                                .or_else(|| c.message.reasoning_content.filter(|r| !r.is_empty()))
-                        }
-                    }))
+                    .and_then(|r| {
+                        r.choices.into_iter().next().and_then(|c| {
+                            if !c.message.content.is_empty() {
+                                Some(c.message.content)
+                            } else {
+                                c.message.reasoning.filter(|r| !r.is_empty()).or_else(|| {
+                                    c.message.reasoning_content.filter(|r| !r.is_empty())
+                                })
+                            }
+                        })
+                    })
                     .unwrap_or_default();
                 if !text.is_empty() {
                     full = text.clone();
@@ -1832,14 +2018,19 @@ pub fn chat_stream_cancellable(
                         on_delta(d, false);
                     }
                 } else if let Some(d) = sr.choices.first().and_then(|c| c.delta.reasoning.as_ref())
-                    && !d.is_empty() {
-                        reasoning_buf.push_str(d);
-                        on_delta(d, true);
-                    } else if let Some(d) = sr.choices.first().and_then(|c| c.delta.reasoning_content.as_ref())
-                        && !d.is_empty() {
-                            reasoning_buf.push_str(d);
-                            on_delta(d, true);
-                        }
+                    && !d.is_empty()
+                {
+                    reasoning_buf.push_str(d);
+                    on_delta(d, true);
+                } else if let Some(d) = sr
+                    .choices
+                    .first()
+                    .and_then(|c| c.delta.reasoning_content.as_ref())
+                    && !d.is_empty()
+                {
+                    reasoning_buf.push_str(d);
+                    on_delta(d, true);
+                }
             }
         }
         if is_cancelled() {
@@ -1875,7 +2066,13 @@ pub fn chat_stream_cancellable(
             truncated
         );
     }
-    ChatStreamOutcome { text: Some(full), took_ms, cancelled, truncated, error: None }
+    ChatStreamOutcome {
+        text: Some(full),
+        took_ms,
+        cancelled,
+        truncated,
+        error: None,
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1922,11 +2119,10 @@ fn parse_chat_response(body: &str) -> Result<ChatResp, String> {
         return Ok(r);
     }
     body.lines()
-        .filter_map(|l| l.strip_prefix("data:").map(str::trim)).rfind(|l| !l.is_empty() && *l != "[DONE]")
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+        .rfind(|l| !l.is_empty() && *l != "[DONE]")
         .ok_or_else(|| "no SSE data payload in response".to_string())
-        .and_then(|payload| {
-            serde_json::from_str::<ChatResp>(payload).map_err(|e| e.to_string())
-        })
+        .and_then(|payload| serde_json::from_str::<ChatResp>(payload).map_err(|e| e.to_string()))
 }
 
 pub fn normalize(v: &mut [f32]) {
@@ -1989,12 +2185,13 @@ fn build_agent_uncached(read_timeout_secs: u64) -> ureq::Agent {
         .timeout_read(std::time::Duration::from_secs(read_timeout_secs));
     for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(p) = std::env::var(var)
-            && !p.is_empty() {
-                if let Ok(proxy) = ureq::Proxy::new(&p) {
-                    builder = builder.proxy(proxy);
-                }
-                break;
+            && !p.is_empty()
+        {
+            if let Ok(proxy) = ureq::Proxy::new(&p) {
+                builder = builder.proxy(proxy);
             }
+            break;
+        }
     }
     builder.build()
 }
@@ -2018,7 +2215,8 @@ pub struct CancelToken {
 
 impl CancelToken {
     pub fn cancel(&self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -2053,11 +2251,19 @@ pub struct AiCapabilities {
 
 impl AiCapabilities {
     pub fn from_gateways((emb, llm): (bool, bool)) -> Self {
-        Self { embedding: emb, llm, ..Default::default() }
+        Self {
+            embedding: emb,
+            llm,
+            ..Default::default()
+        }
     }
 
     pub fn from_flags(emb: bool, llm: bool, rerank: bool) -> Self {
-        Self { embedding: emb, llm, rerank }
+        Self {
+            embedding: emb,
+            llm,
+            rerank,
+        }
     }
 }
 
@@ -2114,7 +2320,12 @@ pub(crate) fn probe_gateways(opts: ProbeOptions) -> Vec<GatewayTest> {
                 test.detail = format!("{} · {note}", test.detail);
             }
         }
-        log::info!("[AI] capability probe: {} = {} ({})", test.kind, test.ok, test.detail);
+        log::info!(
+            "[AI] capability probe: {} = {} ({})",
+            test.kind,
+            test.ok,
+            test.detail
+        );
         out.push(test);
     }
     out
@@ -2150,7 +2361,10 @@ fn friendly_net_error(err: &str) -> String {
 /// Pull a provider's model list from `GET {base_url}/models`, classified by
 /// name heuristics. Returns `(models, err?)` — an error string when the
 /// request failed (caller keeps the old list).
-pub fn list_provider_models(base_url: &str, api_key: &str) -> (Vec<crate::config::ModelConfig>, Option<String>) {
+pub fn list_provider_models(
+    base_url: &str,
+    api_key: &str,
+) -> (Vec<crate::config::ModelConfig>, Option<String>) {
     #[derive(Deserialize)]
     struct ModelsResp {
         #[serde(default)]
@@ -2175,7 +2389,9 @@ pub fn list_provider_models(base_url: &str, api_key: &str) -> (Vec<crate::config
     }
 
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let agent = ureq::builder().timeout(std::time::Duration::from_secs(30)).build();
+    let agent = ureq::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build();
     let mut req = agent.get(&url);
     if !api_key.trim().is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
@@ -2192,9 +2408,8 @@ pub fn list_provider_models(base_url: &str, api_key: &str) -> (Vec<crate::config
                 .into_iter()
                 .map(|m| {
                     let id = m.id.clone();
-                    let max_output_tokens = m.capabilities
-                        .and_then(|c| c.max_output)
-                        .filter(|&v| v > 0);
+                    let max_output_tokens =
+                        m.capabilities.and_then(|c| c.max_output).filter(|&v| v > 0);
                     crate::config::ModelConfig {
                         id: id.clone(),
                         model_type: classify_model_by_name(&id),
@@ -2220,16 +2435,29 @@ impl ProbeOutcome {
         Self { test, unload: None }
     }
     fn with_unload(test: GatewayTest, ep: ActiveEndpoint) -> Self {
-        Self { test, unload: Some(ep) }
+        Self {
+            test,
+            unload: Some(ep),
+        }
     }
 }
 
 impl GatewayTest {
     fn pass(kind: &'static str, detail: String) -> Self {
-        Self { kind, ok: true, detail, max_output_tokens: None }
+        Self {
+            kind,
+            ok: true,
+            detail,
+            max_output_tokens: None,
+        }
     }
     fn fail(kind: &'static str, detail: String) -> Self {
-        Self { kind, ok: false, detail, max_output_tokens: None }
+        Self {
+            kind,
+            ok: false,
+            detail,
+            max_output_tokens: None,
+        }
     }
 }
 
@@ -2271,8 +2499,10 @@ fn is_private_gateway(base_url: &str) -> bool {
     let mut parts = host.split('.');
     let a = parts.next().and_then(|s| s.parse::<u8>().ok());
     let b = parts.next().and_then(|s| s.parse::<u8>().ok());
-    matches!((a, b), (Some(127), _) | (Some(10), Some(_)) | (Some(192), Some(168)))
-        || matches!((a, b), (Some(172), Some(16..=31)))
+    matches!(
+        (a, b),
+        (Some(127), _) | (Some(10), Some(_)) | (Some(192), Some(168))
+    ) || matches!((a, b), (Some(172), Some(16..=31)))
 }
 
 /// percent-encode 一个路径段：模型 id 里可能有 `/`、空格、中文，直接拼进 URL 会
@@ -2281,7 +2511,9 @@ fn encode_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -2298,7 +2530,9 @@ fn unload_probed_model(ep: &ActiveEndpoint) -> String {
         ep.base_url.trim_end_matches('/'),
         encode_path_segment(&ep.model_id)
     );
-    let agent = ureq::builder().timeout(std::time::Duration::from_secs(15)).build();
+    let agent = ureq::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build();
     match agent.post(&url).set_auth(&ep.api_key).send_string("") {
         Ok(_) => "已卸载".to_string(),
         Err(ureq::Error::Status(404 | 405, _)) => "网关无卸载接口".to_string(),
@@ -2310,14 +2544,20 @@ fn unload_probed_model(ep: &ActiveEndpoint) -> String {
 fn test_embedding() -> ProbeOutcome {
     let cfg = crate::config::load_config();
     if crate::config::is_local_embedding_model(&cfg.active_embedding_model_id) {
-        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id).unwrap_or("bge-large-zh-v1.5");
+        let model_name = local_embed::local_model_dir_name(&cfg.active_embedding_model_id)
+            .unwrap_or("bge-large-zh-v1.5");
         if !local_embed::bge_model_ready(&cfg.data_dir, model_name) {
-            return ProbeOutcome::new(GatewayTest::fail("embedding", format!("内置 {model_name} 模型未下载")));
+            return ProbeOutcome::new(GatewayTest::fail(
+                "embedding",
+                format!("内置 {model_name} 模型未下载"),
+            ));
         }
-        return ProbeOutcome::new(match local_embed::init_local_embedder(&cfg.data_dir, model_name) {
-            Ok(()) => GatewayTest::pass("embedding", format!("OK · 内置 {model_name}")),
-            Err(e) => GatewayTest::fail("embedding", e),
-        });
+        return ProbeOutcome::new(
+            match local_embed::init_local_embedder(&cfg.data_dir, model_name) {
+                Ok(()) => GatewayTest::pass("embedding", format!("OK · 内置 {model_name}")),
+                Err(e) => GatewayTest::fail("embedding", e),
+            },
+        );
     }
     let Some(ep) = resolve_active_endpoint(&cfg, ModelType::Embedding) else {
         return ProbeOutcome::new(GatewayTest::fail("embedding", "未配置".into()));
@@ -2384,17 +2624,25 @@ fn test_rerank() -> ProbeOutcome {
     // 内置 cross-encoder：只有"模型文件在不在 + 能不能真打分"可测。
     if let Some(model_name) = local_embed::local_model_dir_name(&cfg.active_reranker_model_id) {
         if !local_rerank::rerank_model_ready(&cfg.data_dir, model_name) {
-            return ProbeOutcome::new(GatewayTest::fail("rerank", format!("内置 {model_name} 模型未下载")));
+            return ProbeOutcome::new(GatewayTest::fail(
+                "rerank",
+                format!("内置 {model_name} 模型未下载"),
+            ));
         }
         let passages = vec!["alpha".to_string(), "beta".to_string()];
         let _ = local_rerank::init_local_reranker(&cfg.data_dir, model_name);
         let test = match local_rerank::rerank_local("ping", &passages) {
-            Some(scores) if scores.len() == passages.len() => {
-                GatewayTest::pass("rerank", format!("OK · 内置 {model_name}（{} 条打分）", scores.len()))
-            }
+            Some(scores) if scores.len() == passages.len() => GatewayTest::pass(
+                "rerank",
+                format!("OK · 内置 {model_name}（{} 条打分）", scores.len()),
+            ),
             Some(scores) => GatewayTest::fail(
                 "rerank",
-                format!("响应异常：返回 {} 条，期望 {}", scores.len(), passages.len()),
+                format!(
+                    "响应异常：返回 {} 条，期望 {}",
+                    scores.len(),
+                    passages.len()
+                ),
             ),
             None => GatewayTest::fail("rerank", format!("内置 {model_name} 打分失败")),
         };
@@ -2434,21 +2682,28 @@ fn test_rerank() -> ProbeOutcome {
 /// lookup matches by exact id or by the last `/`-separated segment.
 fn fetch_llm_max_output(base_url: &str, api_key: &str, model_id: &str) -> Option<u32> {
     let models_url = format!("{}/models", base_url.trim_end_matches('/'));
-    let agent = ureq::builder().timeout(std::time::Duration::from_secs(10)).build();
-    let resp = agent.get(&models_url)
+    let agent = ureq::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    let resp = agent
+        .get(&models_url)
         .set("Authorization", &format!("Bearer {}", api_key))
         .call()
         .ok()?
         .into_string()
         .ok()?;
     let v: serde_json::Value = serde_json::from_str(&resp).ok()?;
-    v.get("data")?.as_array()?.iter()
+    v.get("data")?
+        .as_array()?
+        .iter()
         .find(|m| {
             let gid = m.get("id").and_then(|id| id.as_str()).unwrap_or("");
             gid == model_id || gid.split('/').next_back() == Some(model_id)
         })
         .and_then(|m| {
-            m.get("capabilities").and_then(|c| c.get("maxOutput")).and_then(|v| v.as_u64())
+            m.get("capabilities")
+                .and_then(|c| c.get("maxOutput"))
+                .and_then(|v| v.as_u64())
                 .or_else(|| m.get("max_completion_tokens").and_then(|v| v.as_u64()))
         })
         .map(|v| v as u32)
@@ -2581,10 +2836,10 @@ mod tests {
     fn chunk_scan_filters_sorts_truncates() {
         let q = vec![1.0, 0.0, 0.0];
         let rows = vec![
-            ("m1".to_string(), 0usize, vec![1.0, 0.0, 0.0]),      // cos 1.0
-            ("m2".to_string(), 3usize, vec![0.9, 0.1, 0.0]),      // cos ~0.994
-            ("m3".to_string(), 1usize, vec![0.0, 1.0, 0.0]),      // cos 0.0 (below 0.5)
-            ("m4".to_string(), 2usize, vec![0.5, 0.5, 0.0]),      // cos ~0.707
+            ("m1".to_string(), 0usize, vec![1.0, 0.0, 0.0]), // cos 1.0
+            ("m2".to_string(), 3usize, vec![0.9, 0.1, 0.0]), // cos ~0.994
+            ("m3".to_string(), 1usize, vec![0.0, 1.0, 0.0]), // cos 0.0 (below 0.5)
+            ("m4".to_string(), 2usize, vec![0.5, 0.5, 0.0]), // cos ~0.707
         ];
         let out = chunk_vector_scan_impl(&q, &rows, 0.5, 10, 0);
         // 阈值过滤掉 m3，按相似度降序
@@ -2605,9 +2860,9 @@ mod tests {
         // 才保底放行相似度最高的 release_top_k 份弱候选。
         let q = vec![1.0, 0.0, 0.0];
         let rows = vec![
-            ("m1".to_string(), 0usize, vec![1.0, 0.0, 0.0]),   // cos 1.0 强
-            ("m2".to_string(), 1usize, vec![0.0, 1.0, 0.0]),   // cos 0.0 弱
-            ("m3".to_string(), 2usize, vec![0.5, 0.5, 0.0]),   // cos ~0.707 弱
+            ("m1".to_string(), 0usize, vec![1.0, 0.0, 0.0]), // cos 1.0 强
+            ("m2".to_string(), 1usize, vec![0.0, 1.0, 0.0]), // cos 0.0 弱
+            ("m3".to_string(), 2usize, vec![0.5, 0.5, 0.0]), // cos ~0.707 弱
         ];
         // 无保底 → 只有强命中
         let strict = chunk_vector_scan_impl(&q, &rows, 0.8, 10, 0);
@@ -2669,25 +2924,68 @@ mod tests {
     #[test]
     fn tuner_grows_batch_then_concurrency() {
         use crate::config::EmbedPlan;
-        let mut p = EmbedPlan { batch: 64, conc: 1, tok_per_s: 0.0, updated: 0 };
-        p = next_embed_plan(p, EmbedSample { tok_per_s: 100.0, items: 256, errors: 0 });
+        let mut p = EmbedPlan {
+            batch: 64,
+            conc: 1,
+            tok_per_s: 0.0,
+            updated: 0,
+        };
+        p = next_embed_plan(
+            p,
+            EmbedSample {
+                tok_per_s: 100.0,
+                items: 256,
+                errors: 0,
+            },
+        );
         assert!(p.batch > 64, "batch should grow, got {}", p.batch);
         assert_eq!(p.conc, 1, "concurrency stays 1 until the batch caps");
         for _ in 0..12 {
             let improved = p.tok_per_s * 2.0 + 1.0;
-            p = next_embed_plan(p, EmbedSample { tok_per_s: improved, items: 256, errors: 0 });
+            p = next_embed_plan(
+                p,
+                EmbedSample {
+                    tok_per_s: improved,
+                    items: 256,
+                    errors: 0,
+                },
+            );
         }
         assert_eq!(p.batch, EMBED_BATCH_MAX, "batch should reach the cap");
-        assert!(p.conc > 1, "concurrency should grow after the batch caps, got {}", p.conc);
+        assert!(
+            p.conc > 1,
+            "concurrency should grow after the batch caps, got {}",
+            p.conc
+        );
     }
 
     #[test]
     fn tuner_backs_off_on_error() {
         use crate::config::EmbedPlan;
-        let p = EmbedPlan { batch: 128, conc: 4, tok_per_s: 500.0, updated: 0 };
-        let n = next_embed_plan(p, EmbedSample { tok_per_s: 0.0, items: 256, errors: 1 });
-        assert!(n.batch < 128 && n.batch >= EMBED_BATCH_MIN, "batch {} out of range", n.batch);
-        assert!(n.conc <= 2 && n.conc >= EMBED_CONC_MIN, "conc {} out of range", n.conc);
+        let p = EmbedPlan {
+            batch: 128,
+            conc: 4,
+            tok_per_s: 500.0,
+            updated: 0,
+        };
+        let n = next_embed_plan(
+            p,
+            EmbedSample {
+                tok_per_s: 0.0,
+                items: 256,
+                errors: 1,
+            },
+        );
+        assert!(
+            n.batch < 128 && n.batch >= EMBED_BATCH_MIN,
+            "batch {} out of range",
+            n.batch
+        );
+        assert!(
+            n.conc <= 2 && n.conc >= EMBED_CONC_MIN,
+            "conc {} out of range",
+            n.conc
+        );
     }
 
     /// 落盘门槛：只有**结构**（batch/conc）变化才值得写盘 —— 平台期每轮都会改
@@ -2695,63 +2993,149 @@ mod tests {
     #[test]
     fn plan_persists_only_on_structural_change() {
         use crate::config::EmbedPlan;
-        let base = EmbedPlan { batch: 128, conc: 2, tok_per_s: 1000.0, updated: 1 };
+        let base = EmbedPlan {
+            batch: 128,
+            conc: 2,
+            tok_per_s: 1000.0,
+            updated: 1,
+        };
         // 平台期衰减 / 时间戳变化（纯数值）→ 不落盘
-        let decayed = EmbedPlan { tok_per_s: 970.0, updated: 2, ..base };
+        let decayed = EmbedPlan {
+            tok_per_s: 970.0,
+            updated: 2,
+            ..base
+        };
         assert!(!plan_should_persist(base, decayed));
         // 爬坡台阶 / 退避（结构变化）→ 落盘
         assert!(plan_should_persist(base, EmbedPlan { batch: 192, ..base }));
         assert!(plan_should_persist(base, EmbedPlan { conc: 3, ..base }));
-        assert!(plan_should_persist(base, EmbedPlan { batch: 64, conc: 1, ..base }));
+        assert!(plan_should_persist(
+            base,
+            EmbedPlan {
+                batch: 64,
+                conc: 1,
+                ..base
+            }
+        ));
     }
 
     #[test]
     fn tuner_backs_off_on_regression_but_holds_on_plateau() {
         use crate::config::EmbedPlan;
-        let p = EmbedPlan { batch: 256, conc: 2, tok_per_s: 400.0, updated: 0 };
+        let p = EmbedPlan {
+            batch: 256,
+            conc: 2,
+            tok_per_s: 400.0,
+            updated: 0,
+        };
         // Plateau (within ±10%): hold position.
-        let held = next_embed_plan(p, EmbedSample { tok_per_s: 400.0, items: 256, errors: 0 });
+        let held = next_embed_plan(
+            p,
+            EmbedSample {
+                tok_per_s: 400.0,
+                items: 256,
+                errors: 0,
+            },
+        );
         assert_eq!(held.batch, 256);
         assert_eq!(held.conc, 2);
         // Clear regression: step back a notch.
-        let down = next_embed_plan(p, EmbedSample { tok_per_s: 200.0, items: 256, errors: 0 });
-        assert!(down.batch < 256, "regression should shrink the batch, got {}", down.batch);
+        let down = next_embed_plan(
+            p,
+            EmbedSample {
+                tok_per_s: 200.0,
+                items: 256,
+                errors: 0,
+            },
+        );
+        assert!(
+            down.batch < 256,
+            "regression should shrink the batch, got {}",
+            down.batch
+        );
     }
 
     #[test]
     fn tuner_ignores_zero_sample() {
         use crate::config::EmbedPlan;
-        let p = EmbedPlan { batch: 64, conc: 2, tok_per_s: 100.0, updated: 0 };
+        let p = EmbedPlan {
+            batch: 64,
+            conc: 2,
+            tok_per_s: 100.0,
+            updated: 0,
+        };
         assert_eq!(next_embed_plan(p, EmbedSample::default()), p);
     }
 
     #[test]
     fn tuner_respects_bounds() {
         use crate::config::EmbedPlan;
-        let mut p = EmbedPlan { batch: EMBED_BATCH_MIN, conc: EMBED_CONC_MIN, tok_per_s: 0.0, updated: 0 };
+        let mut p = EmbedPlan {
+            batch: EMBED_BATCH_MIN,
+            conc: EMBED_CONC_MIN,
+            tok_per_s: 0.0,
+            updated: 0,
+        };
         for _ in 0..40 {
             let improved = p.tok_per_s + 100.0;
-            p = next_embed_plan(p, EmbedSample { tok_per_s: improved, items: 256, errors: 0 });
-            assert!(p.batch >= EMBED_BATCH_MIN && p.batch <= EMBED_BATCH_MAX, "batch {}", p.batch);
-            assert!(p.conc >= EMBED_CONC_MIN && p.conc <= EMBED_CONC_MAX, "conc {}", p.conc);
+            p = next_embed_plan(
+                p,
+                EmbedSample {
+                    tok_per_s: improved,
+                    items: 256,
+                    errors: 0,
+                },
+            );
+            assert!(
+                p.batch >= EMBED_BATCH_MIN && p.batch <= EMBED_BATCH_MAX,
+                "batch {}",
+                p.batch
+            );
+            assert!(
+                p.conc >= EMBED_CONC_MIN && p.conc <= EMBED_CONC_MAX,
+                "conc {}",
+                p.conc
+            );
         }
     }
 
     #[test]
     fn embed_plan_key_trims_trailing_slash() {
-        assert_eq!(embed_plan_key("http://h:1/v1/", "bge-m3"), "http://h:1/v1|bge-m3");
+        assert_eq!(
+            embed_plan_key("http://h:1/v1/", "bge-m3"),
+            "http://h:1/v1|bge-m3"
+        );
     }
 
     #[test]
     fn classify_model_by_name_heuristics() {
         use crate::config::ModelType;
-        assert_eq!(classify_model_by_name("bge-m3-mlx-fp16"), ModelType::Embedding);
+        assert_eq!(
+            classify_model_by_name("bge-m3-mlx-fp16"),
+            ModelType::Embedding
+        );
         assert_eq!(classify_model_by_name("gte-m3"), ModelType::Embedding);
-        assert_eq!(classify_model_by_name("minimax-m3"), ModelType::Llm, "M3 is a multimodal LLM, not embedding");
-        assert_eq!(classify_model_by_name("text-embedding-v3-small"), ModelType::Embedding);
-        assert_eq!(classify_model_by_name("nomic-embed-text"), ModelType::Embedding);
-        assert_eq!(classify_model_by_name("qwen2.5-7b-instruct"), ModelType::Llm);
-        assert_eq!(classify_model_by_name("Huihui-gemma-4-12B-it-abliterated-mlx-4bit"), ModelType::Llm);
+        assert_eq!(
+            classify_model_by_name("minimax-m3"),
+            ModelType::Llm,
+            "M3 is a multimodal LLM, not embedding"
+        );
+        assert_eq!(
+            classify_model_by_name("text-embedding-v3-small"),
+            ModelType::Embedding
+        );
+        assert_eq!(
+            classify_model_by_name("nomic-embed-text"),
+            ModelType::Embedding
+        );
+        assert_eq!(
+            classify_model_by_name("qwen2.5-7b-instruct"),
+            ModelType::Llm
+        );
+        assert_eq!(
+            classify_model_by_name("Huihui-gemma-4-12B-it-abliterated-mlx-4bit"),
+            ModelType::Llm
+        );
         assert_eq!(classify_model_by_name("gpt-4o"), ModelType::Llm);
         assert_eq!(classify_model_by_name("custom-thing"), ModelType::Llm);
         assert_eq!(classify_model_by_name("Qwen-EMBED-2"), ModelType::Embedding);
@@ -2782,7 +3166,12 @@ mod tests {
                 name: "x".into(),
                 base_url: "http://x/v1".into(),
                 api_key: "k".into(),
-                models: vec![ModelConfig { id: "m1".into(), model_type: ModelType::Embedding, enabled: false, max_output_tokens: None }],
+                models: vec![ModelConfig {
+                    id: "m1".into(),
+                    model_type: ModelType::Embedding,
+                    enabled: false,
+                    max_output_tokens: None,
+                }],
             }],
             active_embedding_model_id: "p1:m1".into(),
             active_llm_model_id: "p1:ghost".into(),
@@ -2792,7 +3181,10 @@ mod tests {
         assert_eq!(ep.base_url, "http://x/v1");
         assert_eq!(ep.api_key, "k");
         assert_eq!(ep.model_id, "m1");
-        assert!(resolve_active_endpoint(&cfg, ModelType::Llm).is_none(), "dangling llm must be None");
+        assert!(
+            resolve_active_endpoint(&cfg, ModelType::Llm).is_none(),
+            "dangling llm must be None"
+        );
         assert!(resolve_active_endpoint(&cfg, ModelType::Unknown).is_none());
     }
 
@@ -2814,7 +3206,12 @@ mod tests {
             name: "x".into(),
             base_url: "http://x/v1".into(),
             api_key: "k".into(),
-            models: vec![ModelConfig { id: "m1".into(), model_type: ModelType::Llm, enabled: true, max_output_tokens: None }],
+            models: vec![ModelConfig {
+                id: "m1".into(),
+                model_type: ModelType::Llm,
+                enabled: true,
+                max_output_tokens: None,
+            }],
         };
         let with_active = |active: &str, providers: Vec<ProviderConfig>| AppConfig {
             active_llm_model_id: active.into(),
@@ -2830,7 +3227,10 @@ mod tests {
             llm_unavailable_reason_for(&with_active("pX:m1", vec![provider.clone()])),
             Some("当前使用的 LLM 网关已被删除，请在设置页重新选择")
         );
-        assert_eq!(llm_unavailable_reason_for(&with_active("p1:m1", vec![provider])), None);
+        assert_eq!(
+            llm_unavailable_reason_for(&with_active("p1:m1", vec![provider])),
+            None
+        );
     }
 
     /// 探测顺序 = UI 行序：三种角色各一条。**纯常量断言，不联网**——门禁里不许出现
@@ -2849,12 +3249,17 @@ mod tests {
     #[test]
     #[ignore]
     fn gateways_probe_reports_one_entry_per_role() {
-        let tests = probe_gateways(ProbeOptions { unload_after: false });
+        let tests = probe_gateways(ProbeOptions {
+            unload_after: false,
+        });
         assert_eq!(tests.len(), 3, "embedding / llm / rerank 各一条");
         for t in &tests {
             assert!(!t.kind.is_empty(), "每条都要有 kind，UI 依赖它归因");
             assert!(!t.detail.is_empty(), "每条都要有 detail，便于排查");
-            let max = t.max_output_tokens.map(|m| format!(" max={m}")).unwrap_or_default();
+            let max = t
+                .max_output_tokens
+                .map(|m| format!(" max={m}"))
+                .unwrap_or_default();
             println!("[{:>9}] ok={:<5} {}{max}", t.kind, t.ok, t.detail);
         }
         let _ = capabilities();
@@ -2894,7 +3299,10 @@ mod tests {
     fn encode_path_segment_escapes_reserved_chars() {
         assert_eq!(encode_path_segment("bge-m3"), "bge-m3");
         assert_eq!(encode_path_segment("Qwen3.6-27B_v2"), "Qwen3.6-27B_v2");
-        assert_eq!(encode_path_segment("modelscope/Qwen/Qwen3-8B"), "modelscope%2FQwen%2FQwen3-8B");
+        assert_eq!(
+            encode_path_segment("modelscope/Qwen/Qwen3-8B"),
+            "modelscope%2FQwen%2FQwen3-8B"
+        );
         assert_eq!(encode_path_segment("a b"), "a%20b");
         assert_eq!(encode_path_segment("中文"), "%E4%B8%AD%E6%96%87");
     }
@@ -2920,12 +3328,18 @@ mod tests {
 
     #[test]
     fn max_tokens_limit_none_without_mention() {
-        assert_eq!(max_tokens_limit_from_error("context length exceeded", 1000), None);
+        assert_eq!(
+            max_tokens_limit_from_error("context length exceeded", 1000),
+            None
+        );
     }
 
     #[test]
     fn max_tokens_limit_never_exceeds_current() {
-        assert_eq!(max_tokens_limit_from_error("max_tokens cannot exceed 65536", 4096), None);
+        assert_eq!(
+            max_tokens_limit_from_error("max_tokens cannot exceed 65536", 4096),
+            None
+        );
     }
 
     #[test]
@@ -2935,7 +3349,10 @@ mod tests {
         let openai_ctx = "This model's maximum context length is 8192 tokens, however your messages resulted in 9000 tokens";
         assert_eq!(classify_llm_error(openai_ctx), LlmErrorKind::ContextLimit);
         let routing = "Model id : deepseek-ai/DeepSeek-V4-Flash , has no provider supported";
-        assert_eq!(classify_llm_error(routing), LlmErrorKind::UpstreamUnavailable);
+        assert_eq!(
+            classify_llm_error(routing),
+            LlmErrorKind::UpstreamUnavailable
+        );
         assert_eq!(classify_llm_error("something odd"), LlmErrorKind::Other);
     }
 
@@ -2984,7 +3401,10 @@ mod tests {
             stream: true,
         };
         let body = serde_json::to_string(&req).unwrap();
-        assert!(!body.contains("max_tokens"), "None must be omitted, got {body}");
+        assert!(
+            !body.contains("max_tokens"),
+            "None must be omitted, got {body}"
+        );
     }
 
     #[test]
@@ -3024,7 +3444,10 @@ mod tests {
         let body = r#"{"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"万城公司相关资料显示..."}}]}"#;
         let resp = parse_chat_response(body).unwrap();
         assert!(resp.choices[0].message.reasoning_content.is_some());
-        assert_eq!(resp.choices[0].message.reasoning_content.as_deref(), Some("万城公司相关资料显示..."));
+        assert_eq!(
+            resp.choices[0].message.reasoning_content.as_deref(),
+            Some("万城公司相关资料显示...")
+        );
     }
 
     /// 测量本地 BGE 模型加载与单次推理耗时（手动运行：cargo test -- --ignored）
@@ -3038,9 +3461,17 @@ mod tests {
         eprintln!("[BENCH] model load: {:?}", t0.elapsed());
         let t1 = std::time::Instant::now();
         let v = crate::ai::local_embed::embed_query_local("常宏");
-        eprintln!("[BENCH] first infer: {:?} dim={:?}", t1.elapsed(), v.map(|x| x.len()));
+        eprintln!(
+            "[BENCH] first infer: {:?} dim={:?}",
+            t1.elapsed(),
+            v.map(|x| x.len())
+        );
         let t2 = std::time::Instant::now();
         let v2 = crate::ai::local_embed::embed_query_local("民事案件");
-        eprintln!("[BENCH] second infer: {:?} dim={:?}", t2.elapsed(), v2.map(|x| x.len()));
+        eprintln!(
+            "[BENCH] second infer: {:?} dim={:?}",
+            t2.elapsed(),
+            v2.map(|x| x.len())
+        );
     }
 }

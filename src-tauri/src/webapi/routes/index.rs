@@ -1,14 +1,14 @@
 use std::sync::atomic::Ordering;
 
 use axum::{
+    Router,
     extract::{Query, State},
     http::StatusCode,
     response::Json,
     routing::{get, post},
-    Router,
 };
 use serde::Deserialize;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use crate::db::tracker;
 use crate::state::AppState;
@@ -31,10 +31,7 @@ pub fn router(_state: ApiState) -> Router<ApiState> {
         .route("/api/index/retry-failed", post(retry_failed_handler))
         .route("/api/index/errors", get(errors_handler))
         .route("/api/index/integrity", get(integrity_handler))
-        .route(
-            "/api/index/backfill-embeddings",
-            post(backfill_handler),
-        )
+        .route("/api/index/backfill-embeddings", post(backfill_handler))
         .route(
             "/api/index/backfill-chunk-embeddings",
             post(backfill_chunk_embeddings_handler),
@@ -72,12 +69,9 @@ async fn index_status_handler(
     State(state): State<ApiState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let total: u64 = conn
         .query_row(
             "SELECT COUNT(*) FROM file_tracking WHERE status = 'active'",
@@ -163,12 +157,9 @@ async fn index_health_handler(
     State(state): State<ApiState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let db_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM file_tracking WHERE status = 'active'",
@@ -178,12 +169,9 @@ async fn index_health_handler(
         .map_err(|e| ApiError {
             error: e.to_string(),
         })?;
-    let mgr = app_state
-        .index_manager
-        .read()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let mgr = app_state.index_manager.read().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let reader = mgr.reader().map_err(|e| ApiError {
         error: e.to_string(),
     })?;
@@ -199,16 +187,12 @@ async fn trigger_scan_handler(
     State(state): State<ApiState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
-    let dirs = crate::db::dir_config::list_enabled_dirs(&conn)
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
+    let dirs = crate::db::dir_config::list_enabled_dirs(&conn).map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     drop(conn);
     if dirs.is_empty() {
         return Err(ApiError {
@@ -227,24 +211,20 @@ async fn trigger_scan_handler(
             error: "a scan is already in progress".into(),
         });
     }
-    let app_handle = state.app_handle.clone();
-    let scanner = app_state.scanner.clone();
-    let is_scanning = app_state.is_scanning.clone();
-    tokio::task::spawn_blocking(move || {
-        // Drop guard: 正常结束或 full_scan panic（unwind）都必须复位标志，
-        // 否则一次 panic 会让扫描永久显示「进行中」。
-        struct ScanFlagGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
-        impl Drop for ScanFlagGuard {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::SeqCst);
-            }
-        }
-        let _flag = ScanFlagGuard(is_scanning);
-        for dir in &dirs {
-            let _ = scanner.full_scan(&dir.id, |_| {});
-        }
-        let _ = app_handle.emit("scan-completed", serde_json::json!({}));
-    });
+
+    // 复用 IPC 路径的 ScanWorker：补齐进度广播、scan_delta 统计、
+    // 扫描后的向量/分块/验证/完整性自愈回填，避免 Web 端与桌面端行为分叉。
+    let worker = crate::commands::index::ScanWorker {
+        app: state.app_handle.clone(),
+        db: app_state.db.clone(),
+        scanner: app_state.scanner.clone(),
+        indexer: app_state.indexer.clone(),
+        is_scanning: app_state.is_scanning.clone(),
+        cancel_scan: app_state.cancel_scan.clone(),
+        scan_delta: app_state.scan_delta.clone(),
+        logs_dir: app_state.data_dir.join("logs"),
+    };
+    tokio::task::spawn_blocking(move || worker.run(None));
     Ok(Json(serde_json::json!({ "status": "started" })))
 }
 
@@ -269,12 +249,9 @@ async fn reindex_handler(
             error: "missing file_id".into(),
         })?;
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let rec = tracker::get_file_by_id(&conn, file_id)
         .map_err(|e| ApiError {
             error: e.to_string(),
@@ -403,9 +380,9 @@ async fn verify_handler(
     let app = state.app_handle.clone();
     detach_task(move || {
         let st = app.state::<AppState>();
-        if let Err(e) =
-            tauri::async_runtime::block_on(crate::commands::index::verify_index_content(st, body.force_dead))
-        {
+        if let Err(e) = tauri::async_runtime::block_on(
+            crate::commands::index::verify_index_content(st, body.force_dead),
+        ) {
             log::error!("[WEBAPI] verify failed: {e}");
         }
     });
@@ -435,7 +412,8 @@ async fn retry_failed_handler(
 #[derive(Deserialize)]
 struct LimitQuery {
     limit: Option<usize>,
-}async fn errors_handler(
+}
+async fn errors_handler(
     State(state): State<ApiState>,
     Query(q): Query<LimitQuery>,
 ) -> Result<Json<Vec<tracker::IndexError>>, ApiError> {
@@ -465,9 +443,9 @@ async fn backfill_chunk_embeddings_handler(
     let app = state.app_handle.clone();
     detach_task(move || {
         let st = app.state::<AppState>();
-        if let Err(e) = tauri::async_runtime::block_on(
-            crate::commands::index::backfill_chunk_embeddings(st),
-        ) {
+        if let Err(e) =
+            tauri::async_runtime::block_on(crate::commands::index::backfill_chunk_embeddings(st))
+        {
             log::error!("[WEBAPI] backfill-chunk-embeddings failed: {e}");
         }
     });

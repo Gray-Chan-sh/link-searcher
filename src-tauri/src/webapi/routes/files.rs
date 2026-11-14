@@ -1,9 +1,9 @@
 use axum::{
+    Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
     routing::{get, post},
-    Router,
 };
 use serde::Deserialize;
 use tauri::Manager;
@@ -68,7 +68,11 @@ async fn restore_handler(
 }
 
 fn path_to_ext(path: &str) -> String {
-    path.rsplit('.').next().filter(|e| e.len() <= 6).unwrap_or("").to_string()
+    path.rsplit('.')
+        .next()
+        .filter(|e| e.len() <= 6)
+        .unwrap_or("")
+        .to_string()
 }
 
 #[derive(Deserialize)]
@@ -93,10 +97,16 @@ async fn preview_by_path_handler(
     Query(params): Query<PreviewByPathQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state.db.get().map_err(|e| ApiError { error: e.to_string() })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let rec = tracker::get_file_by_path(&conn, &params.path)
-        .map_err(|e| ApiError { error: e.to_string() })?
-        .ok_or_else(|| ApiError { error: "file not found".into() })?;
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })?
+        .ok_or_else(|| ApiError {
+            error: "file not found".into(),
+        })?;
     // 与桌面预览同源：音频输出带标签版本，其它类型原样；统一的 5 万字上限
     // 作用于**纯正文**（截断发生在加标签之前）。
     let (content, char_count, _ocr, has_timeline) = files::preview_content(
@@ -140,9 +150,9 @@ async fn files_browse_handler(
     )
     .await
     .map_err(|e| ApiError { error: e })?;
-    serde_json::to_value(resp)
-        .map(Json)
-        .map_err(|e| ApiError { error: e.to_string() })
+    serde_json::to_value(resp).map(Json).map_err(|e| ApiError {
+        error: e.to_string(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -157,7 +167,9 @@ async fn dir_entries_handler(
     let app_state = state.app_handle.state::<AppState>();
     // 越界防护：Web 端只能列举已注册索引目录之内的路径（见 mod.rs 说明）。
     {
-        let conn = app_state.db.get().map_err(|e| ApiError { error: e.to_string() })?;
+        let conn = app_state.db.get().map_err(|e| ApiError {
+            error: e.to_string(),
+        })?;
         super::ensure_within_registered_roots(&conn, &params.path)?;
     }
     let entries = files::list_dir_entries(app_state, params.path)
@@ -165,7 +177,9 @@ async fn dir_entries_handler(
         .map_err(|e| ApiError { error: e })?;
     serde_json::to_value(entries)
         .map(Json)
-        .map_err(|e| ApiError { error: e.to_string() })
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })
 }
 
 // ponytail: desktop-only (opener/Finder); wire commands::files fns when remote clients need them.
@@ -178,115 +192,30 @@ async fn files_handler(
     Query(params): Query<FilesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
 
-    let ps = params.page_size.unwrap_or(50).clamp(1, 1000);
-    let p = params.page.unwrap_or(1).max(1);
-    let offset = (p - 1) * ps;
+    // 与桌面端 `list_files_db` 共用查询逻辑：自动补齐 Web 端此前缺失的
+    // 质量筛选、error_msg、quality_score/quality_flags/char_count 字段。
+    let resp = crate::commands::files::query_file_list(
+        &conn,
+        params.filter.as_deref(),
+        params.ext.as_deref(),
+        params.search.as_deref(),
+        params.sort.as_deref(),
+        params.order.as_deref(),
+        params.page.unwrap_or(1),
+        params.page_size.unwrap_or(50),
+        None,
+        None,
+    )
+    .map_err(|e| ApiError { error: e })?;
+    drop(conn);
 
-    // deleted 视图（与 Tauri list_files_db 保持一致）：其余筛选只看 active。
-    let mut wheres: Vec<&str> = if params.filter.as_deref() == Some("deleted") {
-        vec!["status = 'deleted'"]
-    } else {
-        vec!["status = 'active'"]
-    };
-    let mut sql_params: Vec<Box<dyn rusqlite::ToSql + Send>> = Vec::new();
-
-    match params.filter.as_deref() {
-        Some("indexed") => {
-            wheres.push("indexed = 1");
-        }
-        Some("pending") => {
-            wheres.push("indexed IN (0, 3)");
-        }
-        Some("failed") => {
-            wheres.push("indexed = 2");
-        }
-        _ => {}
-    }
-    if let Some(e) = &params.ext {
-        wheres.push("path LIKE ? ESCAPE '\\'");
-        sql_params.push(Box::new(format!("%.{}", crate::db::tracker::escape_like(e))));
-    }
-    if let Some(s) = &params.search {
-        wheres.push("path LIKE ? ESCAPE '\\'");
-        sql_params.push(Box::new(format!("%{}%", crate::db::tracker::escape_like(s))));
-    }
-
-    let where_clause = wheres.join(" AND ");
-    let total: u64 = conn
-        .query_row(
-            &format!("SELECT COUNT(*) FROM file_tracking WHERE {where_clause}"),
-            rusqlite::params_from_iter(sql_params.iter().map(|p| p as &dyn rusqlite::ToSql)),
-            |row| row.get(0),
-        )
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
-
-    let sort_col = match params.sort.as_deref().unwrap_or("path") {
-        "ext" => "file_ext",
-        "size" => "size",
-        "mtime" => "mtime",
-        _ => "path",
-    };
-    let order_dir = if params.order.as_deref() == Some("desc") {
-        "DESC"
-    } else {
-        "ASC"
-    };
-
-    let data_sql = format!(
-        "SELECT id, path, size, mtime, indexed, status FROM file_tracking WHERE {where_clause} ORDER BY {sort_col} {order_dir} LIMIT ?{} OFFSET ?{}",
-        sql_params.len() + 1,
-        sql_params.len() + 2,
-    );
-    let mut data_params: Vec<Box<dyn rusqlite::ToSql + Send>> = sql_params;
-    data_params.push(Box::new(ps as i64));
-    data_params.push(Box::new(offset as i64));
-
-    let mut stmt = conn
-        .prepare(&data_sql)
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params_from_iter(data_params.iter().map(|p| p as &dyn rusqlite::ToSql)),
-            |row| {
-                let path: String = row.get(1)?;
-                let file_name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                let file_ext = path.rsplit('.').next().filter(|e| e.len() <= 6).unwrap_or("").to_string();
-                let rel_path = path.clone();
-                Ok(serde_json::json!({
-                    "file_id": row.get::<_, String>(0)?,
-                    "file_name": file_name,
-                    "rel_path": rel_path,
-                    "file_ext": file_ext,
-                    "file_size": row.get::<_, u64>(2)?,
-                    "mtime": row.get::<_, i64>(3)?,
-                    "indexed": row.get::<_, i64>(4)?,
-                    "error_msg": serde_json::Value::Null,
-                    "status": row.get::<_, String>(5)?,
-                }))
-            },
-        )
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
-    let files: Vec<serde_json::Value> = rows.filter_map(|r| r.ok()).collect();
-
-    Ok(Json(serde_json::json!({
-        "items": files,
-        "total": total,
-        "page": p,
-        "page_size": ps,
-    })))
+    serde_json::to_value(resp).map(Json).map_err(|e| ApiError {
+        error: e.to_string(),
+    })
 }
 
 async fn get_file_handler(
@@ -294,12 +223,24 @@ async fn get_file_handler(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state.db.get().map_err(|e| ApiError { error: e.to_string() })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let rec = tracker::get_file_by_id(&conn, &id)
-        .map_err(|e| ApiError { error: e.to_string() })?
-        .ok_or_else(|| ApiError { error: "file not found".into() })?;
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })?
+        .ok_or_else(|| ApiError {
+            error: "file not found".into(),
+        })?;
     let file_name = rec.path.rsplit('/').next().unwrap_or(&rec.path).to_string();
-    let file_ext = rec.path.rsplit('.').next().filter(|e| e.len() <= 6).unwrap_or("").to_string();
+    let file_ext = rec
+        .path
+        .rsplit('.')
+        .next()
+        .filter(|e| e.len() <= 6)
+        .unwrap_or("")
+        .to_string();
     Ok(Json(serde_json::json!({
         "id": rec.id,
         "path": rec.path,
@@ -324,19 +265,32 @@ async fn abs_path_handler(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state.db.get().map_err(|e| ApiError { error: e.to_string() })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let rec = tracker::get_file_by_id(&conn, &id)
-        .map_err(|e| ApiError { error: e.to_string() })?
-        .ok_or_else(|| ApiError { error: "file not found".into() })?;
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })?
+        .ok_or_else(|| ApiError {
+            error: "file not found".into(),
+        })?;
     let dir = crate::db::dir_config::get_dir(&conn, &rec.dir_id)
-        .map_err(|e| ApiError { error: e.to_string() })?
-        .ok_or_else(|| ApiError { error: "dir not found".into() })?;
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })?
+        .ok_or_else(|| ApiError {
+            error: "dir not found".into(),
+        })?;
     drop(conn);
 
     let abs = resolve_tracked_file(&dir.path, &rec.path).map_err(|e| ApiError { error: e })?;
 
     // Lark 外发目录白名单：配置非空时，只允许列出的目录（或其子目录）外发。
-    let allowed = crate::config::load_config().integrations.lark.export_allow_dirs;
+    let allowed = crate::config::load_config()
+        .integrations
+        .lark
+        .export_allow_dirs;
     if !allowed.is_empty() {
         let abs_norm = crate::scanner::helpers::normalize_os_path(&abs.to_string_lossy());
         let inside = allowed.iter().any(|d| {
@@ -369,7 +323,10 @@ async fn abs_path_handler(
 ///
 /// 先做**纯词法**校验（[`rel_within_root`] 挡 `..` / 绝对路径），再 `canonicalize`
 /// 校验真实路径仍在目录根内（挡符号链接逃逸）；不存在、不是普通文件都报错。
-pub(crate) fn resolve_tracked_file(dir_root: &str, rel: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn resolve_tracked_file(
+    dir_root: &str,
+    rel: &str,
+) -> Result<std::path::PathBuf, String> {
     if !rel_within_root(rel) {
         return Err("file path escapes the indexed directory".into());
     }
@@ -402,12 +359,9 @@ async fn file_preview_handler(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let conn = app_state
-        .db
-        .get()
-        .map_err(|e| ApiError {
-            error: e.to_string(),
-        })?;
+    let conn = app_state.db.get().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
     let rec = tracker::get_file_by_id(&conn, &id)
         .map_err(|e| ApiError {
             error: e.to_string(),
@@ -449,12 +403,16 @@ async fn file_export_handler(
     Query(q): Query<ExportQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
-    let format = q.format.unwrap_or_else(|| crate::transcript::FORMAT_RAW.to_string());
+    let format = q
+        .format
+        .unwrap_or_else(|| crate::transcript::FORMAT_RAW.to_string());
     let exported = files::export_file_text_impl(&app_state, &id, &format)
         .map_err(|error| ApiError { error })?;
     serde_json::to_value(exported)
         .map(Json)
-        .map_err(|e| ApiError { error: e.to_string() })
+        .map_err(|e| ApiError {
+            error: e.to_string(),
+        })
 }
 
 #[cfg(test)]
@@ -465,7 +423,13 @@ mod tests {
     /// 真实逃逸（符号链接）由 `resolve_tracked_file` 的 canonicalize 兜住。
     #[test]
     fn tracked_path_must_stay_relative_and_parent_free() {
-        for ok in ["a.pdf", "sub/a.pdf", "./a.pdf", "a/./b.pdf", "带空格 的文件.docx"] {
+        for ok in [
+            "a.pdf",
+            "sub/a.pdf",
+            "./a.pdf",
+            "a/./b.pdf",
+            "带空格 的文件.docx",
+        ] {
             assert!(rel_within_root(ok), "{ok:?} 应被接受");
         }
         for bad in [
@@ -506,8 +470,14 @@ mod tests {
         let got = resolve_tracked_file(root_s, "sub/a.txt").expect("目录内文件应可解析");
         assert!(got.ends_with("a.txt"), "解析结果：{got:?}");
 
-        assert!(resolve_tracked_file(root_s, "sub/missing.txt").is_err(), "不存在要报错");
-        assert!(resolve_tracked_file(root_s, "../a.txt").is_err(), "越界要报错");
+        assert!(
+            resolve_tracked_file(root_s, "sub/missing.txt").is_err(),
+            "不存在要报错"
+        );
+        assert!(
+            resolve_tracked_file(root_s, "../a.txt").is_err(),
+            "越界要报错"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

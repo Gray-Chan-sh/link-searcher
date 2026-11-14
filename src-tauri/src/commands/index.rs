@@ -77,7 +77,9 @@ pub struct ScanEventPayload {
 
 fn get_last_scan(conn: &rusqlite::Connection) -> Option<i64> {
     let mut stmt = conn
-        .prepare("SELECT MAX(CAST(value AS INTEGER)) FROM app_settings WHERE key LIKE 'last_scan_%'")
+        .prepare(
+            "SELECT MAX(CAST(value AS INTEGER)) FROM app_settings WHERE key LIKE 'last_scan_%'",
+        )
         .ok()?;
     stmt.query_row([], |row| row.get::<_, Option<i64>>(0))
         .ok()
@@ -126,7 +128,8 @@ pub async fn get_index_status(state: State<'_, AppState>) -> Result<IndexStatus,
     };
     let stats = db::tracker::get_stats(&conn, None).map_err(|e| format!("stats error: {e}"))?;
     let ocred = db::tracker::get_ocred_count(&conn).map_err(|e| format!("ocred error: {e}"))?;
-    let total_images = db::tracker::get_total_image_files(&conn).map_err(|e| format!("images error: {e}"))?;
+    let total_images =
+        db::tracker::get_total_image_files(&conn).map_err(|e| format!("images error: {e}"))?;
     let last_scan = get_last_scan(&conn);
     let load = crate::load::current_limits();
     Ok(IndexStatus {
@@ -142,7 +145,10 @@ pub async fn get_index_status(state: State<'_, AppState>) -> Result<IndexStatus,
         load_ocr_permits: load.ocr_permits,
         load_doc_permits: load.doc_permits,
         is_scanning: state.is_scanning.load(Ordering::Acquire),
-        scan_delta: Some({ let d = state.scan_delta.lock().unwrap_or_else(|e| e.into_inner()); d.clone() }),
+        scan_delta: Some({
+            let d = state.scan_delta.lock().unwrap_or_else(|e| e.into_inner());
+            d.clone()
+        }),
         running_tasks: crate::state::running_task_ids(),
         briefs: crate::state::task_brief_snapshot(),
         task_progress: crate::state::task_progress_snapshot(),
@@ -268,31 +274,41 @@ impl<R: Runtime> ScanWorker<R> {
             }
             let result: Result<ScanResult, String> = if full {
                 let p = |prog: ScanProgress| {
-                    let _ = app_clone.emit("scan-progress", ScanEventPayload {
-                        phase: prog.phase.into(),
-                        current: prog.processed,
-                        total: prog.total,
-                        current_file: prog.current_file,
-                        dir_id: dir.id.clone(),
-                    });
+                    let _ = app_clone.emit(
+                        "scan-progress",
+                        ScanEventPayload {
+                            phase: prog.phase.into(),
+                            current: prog.processed,
+                            total: prog.total,
+                            current_file: prog.current_file,
+                            dir_id: dir.id.clone(),
+                        },
+                    );
                 };
                 scanner.full_scan(&dir.id, p).map_err(|e| format!("{e}"))
             } else {
                 let p = |prog: ScanProgress| {
-                    let _ = app_clone.emit("scan-progress", ScanEventPayload {
-                        phase: prog.phase.into(),
-                        current: prog.processed,
-                        total: prog.total,
-                        current_file: prog.current_file,
-                        dir_id: dir.id.clone(),
-                    });
+                    let _ = app_clone.emit(
+                        "scan-progress",
+                        ScanEventPayload {
+                            phase: prog.phase.into(),
+                            current: prog.processed,
+                            total: prog.total,
+                            current_file: prog.current_file,
+                            dir_id: dir.id.clone(),
+                        },
+                    );
                 };
-                scanner.incremental_scan(&dir.id, p).map_err(|e| format!("{e}"))
+                scanner
+                    .incremental_scan(&dir.id, p)
+                    .map_err(|e| format!("{e}"))
             };
             match result {
                 Ok(r) => {
-                    let line = format!("[SCAN] {}: {} files, {} indexed, {} errors in {}ms",
-                        dir.id, r.total_files, r.indexed, r.errors, r.duration_ms);
+                    let line = format!(
+                        "[SCAN] {}: {} files, {} indexed, {} errors in {}ms",
+                        dir.id, r.total_files, r.indexed, r.errors, r.duration_ms
+                    );
                     log::info!("{line}");
                     slog.write_line(&line);
                     added += r.added;
@@ -394,15 +410,13 @@ pub async fn trigger_scan<R: Runtime>(
 
         if ocr_setting != "None"
             && !match ocr_setting.as_str() {
-                "PaddleOCR" => true,     // built-in, always available
+                "PaddleOCR" => true, // built-in, always available
                 "Tesseract" => ocr::is_tesseract_available(),
                 _ => !ocr::detect_available_engines().is_empty(),
             }
         {
             state.is_scanning.store(false, Ordering::SeqCst);
-            return Err(
-                "OCR 引擎不可用，请在设置页面检查 OCR 引擎配置".to_string(),
-            );
+            return Err("OCR 引擎不可用，请在设置页面检查 OCR 引擎配置".to_string());
         }
     }
 
@@ -423,12 +437,175 @@ pub async fn trigger_scan<R: Runtime>(
 
 /// Truncate the index-facing tables before a rebuild. Embeddings/summaries
 /// must go too, or stale rows would rank ghost docs in semantic search.
-fn clear_index_tables(conn: &rusqlite::Connection) {
-    for table in ["file_tracking", "content_index", "doc_embeddings", "doc_summaries", "chunk_embeddings"] {
-        if let Err(e) = conn.execute(&format!("DELETE FROM {table}"), []) {
-            log::warn!("[SCAN] failed to clear {table}: {e}");
+///
+/// Runs inside the caller's transaction so a failure rolls back the whole
+/// rebuild preparation step.
+fn clear_index_tables(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    for table in [
+        "file_tracking",
+        "content_index",
+        "doc_embeddings",
+        "doc_summaries",
+        "chunk_embeddings",
+    ] {
+        conn.execute(&format!("DELETE FROM {table}"), [])
+            .map_err(|e| {
+                log::error!("[SCAN] failed to clear {table}: {e}");
+                e
+            })?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 重建索引状态机
+// 重建涉及「文件系统目录 + DB 表」两套状态，无法单事务完成。用 `rebuild_phase`
+// 记录进度，崩溃/断电后可由下次启动或用户再次触发重建时自愈。
+
+const REBUILD_PHASE_KEY: &str = "rebuild_phase";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebuildPhase {
+    Idle,
+    TmpReady,  // 临时 Tantivy 索引已构建并提交
+    DbCleared, // DB 索引表已清空
+    Swapped,   // 目录已原子交换
+}
+
+impl RebuildPhase {
+    fn as_str(&self) -> &'static str {
+        match self {
+            RebuildPhase::Idle => "idle",
+            RebuildPhase::TmpReady => "tmp_ready",
+            RebuildPhase::DbCleared => "db_cleared",
+            RebuildPhase::Swapped => "swapped",
         }
     }
+
+    fn from_str(s: &str) -> Self {
+        match s.trim() {
+            "tmp_ready" => RebuildPhase::TmpReady,
+            "db_cleared" => RebuildPhase::DbCleared,
+            "swapped" => RebuildPhase::Swapped,
+            _ => RebuildPhase::Idle,
+        }
+    }
+}
+
+fn read_rebuild_phase(conn: &rusqlite::Connection) -> RebuildPhase {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        [REBUILD_PHASE_KEY],
+        |r| r.get::<_, String>(0),
+    )
+    .map(|s| RebuildPhase::from_str(&s))
+    .unwrap_or(RebuildPhase::Idle)
+}
+
+fn write_rebuild_phase(
+    conn: &rusqlite::Connection,
+    phase: RebuildPhase,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![REBUILD_PHASE_KEY, phase.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Complete or roll back an interrupted rebuild. Called at the start of
+/// `rebuild_index` and during startup recovery.
+///
+/// - `tmp_ready`:  DB 尚未清空，直接清理 tmp 目录即可回到 idle。
+/// - `db_cleared`: DB 已清空但目录未交换；若 tmp 索引仍完整则完成交换，
+///                 否则只能保留旧索引并把 phase 重置为 idle（DB 已空，
+///                 需要一次新的 rebuild 或全量扫描来恢复）。
+/// - `swapped`:    新索引已在位，只需把 phase 重置为 idle。
+pub fn recover_interrupted_rebuild(state: &AppState) -> Result<(), String> {
+    let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
+    let phase = read_rebuild_phase(&conn);
+    drop(conn);
+
+    if phase == RebuildPhase::Idle {
+        return Ok(());
+    }
+
+    log::warn!("[REBUILD] 检测到上次重建中断在 {phase:?}，尝试自愈");
+
+    let index_dir = &state.index_dir;
+    let tmp_candidates: Vec<std::path::PathBuf> =
+        std::fs::read_dir(index_dir.parent().unwrap_or(index_dir.as_path()))
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("index.tmp-"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+    match phase {
+        RebuildPhase::TmpReady => {
+            for p in tmp_candidates {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+        RebuildPhase::DbCleared => {
+            // 尝试把 tmp 索引换到位；没有 tmp 就只好让用户再 rebuild 一次。
+            if let Some(tmp_dir) = tmp_candidates.into_iter().next() {
+                let backup = index_dir.with_file_name("index.old");
+                let _ = std::fs::remove_dir_all(&backup);
+                if index_dir.exists() {
+                    let _ = std::fs::rename(index_dir, &backup);
+                }
+                if std::fs::rename(&tmp_dir, index_dir).is_ok() {
+                    let _ = std::fs::remove_dir_all(&backup);
+                    log::info!("[REBUILD] 已从中断点完成目录交换");
+                } else {
+                    log::error!("[REBUILD] 目录交换失败，需要手动重新重建索引");
+                }
+            } else {
+                log::error!("[REBUILD] 中断后找不到临时索引，需要重新重建索引");
+            }
+            // 重新打开索引，让后续搜索基于当前磁盘上的目录。
+            {
+                let mut mgr = state
+                    .index_manager
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                match crate::search::IndexManager::open_or_create(index_dir) {
+                    Ok(m) => *mgr = m,
+                    Err(e) => log::error!("[REBUILD] 重新打开索引失败: {e}"),
+                }
+            }
+            state.indexer.reset_writer();
+        }
+        RebuildPhase::Swapped => {
+            // 新索引已在位，只需 reopen 保证句柄正确。
+            {
+                let mut mgr = state
+                    .index_manager
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                match crate::search::IndexManager::open_or_create(index_dir) {
+                    Ok(m) => *mgr = m,
+                    Err(e) => log::error!("[REBUILD] 重新打开索引失败: {e}"),
+                }
+            }
+            state.indexer.reset_writer();
+        }
+        RebuildPhase::Idle => {}
+    }
+
+    let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
+    if let Err(e) = write_rebuild_phase(&conn, RebuildPhase::Idle) {
+        log::warn!("[REBUILD] 重置 phase 失败: {e}");
+    }
+    drop(conn);
+    Ok(())
 }
 
 /// Retry files whose indexing failed.
@@ -500,10 +677,7 @@ fn mark_failed_after_reindex(
 }
 
 #[tauri::command]
-pub async fn rebuild_index(
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> Result<(), String> {
+pub async fn rebuild_index(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
     // If a scan is already in progress, cancel it and wait for it to finish
     // before starting the rebuild (avoids the "scan already in progress" error).
     if state.is_scanning.swap(true, Ordering::SeqCst) {
@@ -519,6 +693,11 @@ pub async fn rebuild_index(
     }
     state.is_rebuilding.store(true, Ordering::SeqCst);
 
+    // 若上次重建中断，先尝试自愈（不会与本次重建抢锁，因为 is_scanning 已置位）。
+    if let Err(e) = recover_interrupted_rebuild(&state) {
+        log::warn!("[REBUILD] 启动前自愈失败: {e}");
+    }
+
     let index_dir = state.index_dir.clone();
     let db_pool = state.db.clone();
     let index_manager = state.index_manager.clone();
@@ -530,39 +709,30 @@ pub async fn rebuild_index(
     let scan_delta = state.scan_delta.clone();
     let logs_dir = state.data_dir.join("logs");
 
-        tokio::task::spawn_blocking(move || {
-            cancel_scan.store(false, Ordering::Release);
-            // 任何退出路径（含 panic）都要复位三个标志：Drop 兜底。否则
-            // `is_rebuilding` 卡 true 会永久拒绝 quality_audit / 搜索等命令。
-            let _flags = ScanFlagReset {
-                is_scanning: is_scanning.clone(),
-                cancel_scan: cancel_scan.clone(),
-                is_rebuilding: Some(is_rebuilding.clone()),
-            };
-            let mut added = 0u64;
-            let mut deleted = 0u64;
-            let mut modified = 0u64;
-            let mut total_errors = 0u64;
-            let mut total_duration_ms = 0u64;
+    tokio::task::spawn_blocking(move || {
+        cancel_scan.store(false, Ordering::Release);
+        // 任何退出路径（含 panic）都要复位三个标志：Drop 兜底。否则
+        // `is_rebuilding` 卡 true 会永久拒绝 quality_audit / 搜索等命令。
+        let _flags = ScanFlagReset {
+            is_scanning: is_scanning.clone(),
+            cancel_scan: cancel_scan.clone(),
+            is_rebuilding: Some(is_rebuilding.clone()),
+        };
+        let mut added = 0u64;
+        let mut deleted = 0u64;
+        let mut modified = 0u64;
+        let mut total_errors = 0u64;
+        let mut total_duration_ms = 0u64;
 
         // 1. 建临时索引目录（不删旧索引；扫描完成后再原子替换）
         let tmp_name = format!("index.tmp-{}", uuid::Uuid::new_v4().simple());
         let tmp_dir = index_dir.with_file_name(&tmp_name);
         if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
             log::error!("[SCAN] failed to create tmp index dir: {e}");
-            is_scanning.store(false, Ordering::SeqCst);
-            is_rebuilding.store(false, Ordering::SeqCst);
-            cancel_scan.store(false, Ordering::SeqCst);
             return;
         }
 
-        // 2. Clear file tracking
-        if let Ok(conn) = db_pool.get() {
-            clear_index_tables(&conn);
-            drop(conn);
-        }
-
-        // 3. Create new IndexManager on tmp dir and swap in the RwLock
+        // 2. 在临时目录上打开 IndexManager 并替换内存引用
         match IndexManager::open_or_create(&tmp_dir) {
             Ok(new_mgr) => {
                 if let Ok(mut mgr) = index_manager.write() {
@@ -572,25 +742,57 @@ pub async fn rebuild_index(
             Err(e) => {
                 log::error!("[SCAN] failed to create index: {e}");
                 let _ = std::fs::remove_dir_all(&tmp_dir);
-                is_scanning.store(false, Ordering::SeqCst);
-                is_rebuilding.store(false, Ordering::SeqCst);
-                cancel_scan.store(false, Ordering::SeqCst);
                 return;
             }
         }
 
-        // 4. Reset indexer writer (next write will create from new manager)
+        // 3. Reset indexer writer (next write will create from new manager)
         indexer.reset_writer();
 
-        // 5. Run full scan on all dirs
+        // 4. 在单事务中清空 DB 索引表并记录 rebuild_phase。
+        //    失败即回滚，DB 保持原状；成功则进入 db_cleared 状态。
+        {
+            let conn = match db_pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("[SCAN] db connection failed: {e}");
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return;
+                }
+            };
+            let tx = match conn.unchecked_transaction() {
+                Ok(tx) => tx,
+                Err(e) => {
+                    log::error!("[SCAN] failed to begin clear-tables transaction: {e}");
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return;
+                }
+            };
+            if let Err(e) = clear_index_tables(&tx) {
+                log::error!("[SCAN] failed to clear index tables: {e}");
+                let _ = tx.rollback();
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return;
+            }
+            if let Err(e) = write_rebuild_phase(&tx, RebuildPhase::DbCleared) {
+                log::error!("[SCAN] failed to set rebuild_phase=db_cleared: {e}");
+                let _ = tx.rollback();
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return;
+            }
+            if let Err(e) = tx.commit() {
+                log::error!("[SCAN] failed to commit table-clear transaction: {e}");
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return;
+            }
+            drop(conn);
+        }
+
+        // 5. Run full scan on all dirs: repopulates DB + writes to tmp index.
         let conn = match db_pool.get() {
             Ok(c) => c,
             Err(e) => {
                 log::error!("[SCAN] db connection failed: {e}");
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                is_scanning.store(false, Ordering::SeqCst);
-                is_rebuilding.store(false, Ordering::SeqCst);
-                cancel_scan.store(false, Ordering::SeqCst);
                 return;
             }
         };
@@ -598,10 +800,6 @@ pub async fn rebuild_index(
             Ok(d) => d,
             Err(e) => {
                 log::error!("[SCAN] failed to list dirs: {e}");
-                let _ = std::fs::remove_dir_all(&tmp_dir);
-                is_scanning.store(false, Ordering::SeqCst);
-                is_rebuilding.store(false, Ordering::SeqCst);
-                cancel_scan.store(false, Ordering::SeqCst);
                 return;
             }
         };
@@ -616,18 +814,23 @@ pub async fn rebuild_index(
                 break;
             }
             let p = |prog: ScanProgress| {
-                let _ = app.emit("scan-progress", ScanEventPayload {
-                    phase: prog.phase.into(),
-                    current: prog.processed,
-                    total: prog.total,
-                    current_file: prog.current_file,
-                    dir_id: dir.id.clone(),
-                });
+                let _ = app.emit(
+                    "scan-progress",
+                    ScanEventPayload {
+                        phase: prog.phase.into(),
+                        current: prog.processed,
+                        total: prog.total,
+                        current_file: prog.current_file,
+                        dir_id: dir.id.clone(),
+                    },
+                );
             };
             match scanner.full_scan(&dir.id, p) {
                 Ok(r) => {
-                    let line = format!("[SCAN] {}: {} files, {} indexed, {} errors, {}ms",
-                        dir.id, r.total_files, r.indexed, r.errors, r.duration_ms);
+                    let line = format!(
+                        "[SCAN] {}: {} files, {} indexed, {} errors, {}ms",
+                        dir.id, r.total_files, r.indexed, r.errors, r.duration_ms
+                    );
                     log::info!("{line}");
                     slog.write_line(&line);
                     added += r.added;
@@ -647,16 +850,33 @@ pub async fn rebuild_index(
         // 6. 提交，确保 tmp 索引全部落盘
         if let Err(e) = indexer.commit() {
             log::error!("[SCAN] failed to commit tmp index: {e}");
+            return;
         }
 
-        // 7. 原子替换磁盘目录：旧索引 → backup，tmp → index_dir。
+        // 7. 临时索引已就绪
+        {
+            let conn = match db_pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("[SCAN] failed to get DB connection for phase tracking: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = write_rebuild_phase(&conn, RebuildPhase::TmpReady) {
+                log::error!("[SCAN] failed to set rebuild_phase=tmp_ready: {e}");
+                return;
+            }
+            drop(conn);
+        }
+
+        // 8. 释放 Tantivy 句柄，准备目录交换
+        indexer.reset_writer();
+
+        // 9. 原子替换磁盘目录：旧索引 → backup，tmp → index_dir。
         //
         // Windows 上只要 Tantivy 仍持有 `tmp_dir` 内的打开句柄，`fs::rename`
-        // 就会被拒（os error 5），因此交换前必须先释放所有句柄：
-        //   commit → reset_writer（丢弃 IndexWriter）
-        //          → 用内存占位 IndexManager 顶掉指向 tmp/旧目录的 Arc<Index>+Reader
+        // 就会被拒（os error 5），因此交换前必须先释放所有句柄。
         // 整个交换在 `index_manager` 写锁内完成，期间搜索会短暂命中空的内存索引。
-        indexer.reset_writer();
         let backup = index_dir.with_file_name("index.old");
         {
             let mut mgr = index_manager.write().unwrap_or_else(|e| e.into_inner());
@@ -685,13 +905,45 @@ pub async fn rebuild_index(
                         Ok(m) => *mgr = m,
                         Err(e) => log::error!("[SCAN] failed to reopen old index: {e}"),
                     }
-                    // Orphaned tmp index is unusable — don't let it accumulate.
                     let _ = std::fs::remove_dir_all(&tmp_dir);
+                    // Swap failed: leave phase as tmp_ready so recovery can retry.
+                    return;
                 }
             }
         }
         // Next write opens a writer on whichever index is now installed.
         indexer.reset_writer();
+
+        // 10. 标记 swapped
+        {
+            let conn = match db_pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("[SCAN] failed to get DB connection after swap: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = write_rebuild_phase(&conn, RebuildPhase::Swapped) {
+                log::error!("[SCAN] failed to set rebuild_phase=swapped: {e}");
+                return;
+            }
+            drop(conn);
+        }
+
+        // 11. 完成：重置 phase 为 idle
+        {
+            let conn = match db_pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("[SCAN] failed to get DB connection to reset phase: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = write_rebuild_phase(&conn, RebuildPhase::Idle) {
+                log::warn!("[SCAN] failed to reset rebuild_phase to idle: {e}");
+            }
+            drop(conn);
+        }
 
         {
             let mut delta = scan_delta.lock().unwrap_or_else(|e| e.into_inner());
@@ -704,9 +956,6 @@ pub async fn rebuild_index(
             };
         }
 
-        is_scanning.store(false, Ordering::SeqCst);
-        is_rebuilding.store(false, Ordering::SeqCst);
-        cancel_scan.store(false, Ordering::SeqCst);
         slog.write_line("[SCAN] 索引重建完成");
         drop(slog);
         let _ = app.emit("scan-completed", serde_json::json!({}));
@@ -725,10 +974,7 @@ pub async fn cancel_scan(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn check_index_health(state: State<'_, AppState>) -> Result<IndexHealth, String> {
-    let index = state
-        .index_manager
-        .read()
-        .map_err(|e| format!("{e}"))?;
+    let index = state.index_manager.read().map_err(|e| format!("{e}"))?;
     let reader = index.reader().map_err(|e| format!("{e}"))?;
     let searcher = reader.searcher();
     let num_segments = searcher.segment_readers().len();
@@ -821,10 +1067,7 @@ pub async fn heal_index_integrity(state: State<'_, AppState>) -> Result<IndexHea
 /// (content cache is keyed by md5 and untouched by soft-delete).
 /// Records whose file is genuinely gone from disk are left deleted.
 #[tauri::command]
-pub async fn restore_files(
-    state: State<'_, AppState>,
-    ids: Vec<String>,
-) -> Result<u64, String> {
+pub async fn restore_files(state: State<'_, AppState>, ids: Vec<String>) -> Result<u64, String> {
     let indexer = state.indexer.clone();
     let db_pool = state.db.clone();
     tokio::task::spawn_blocking(move || restore_files_core(&db_pool, &indexer, &ids))
@@ -841,15 +1084,18 @@ fn restore_files_core(
     let conn = db_pool.get().map_err(|e| format!("db error: {e}"))?;
 
     // dir_id → monitor root for disk existence checks.
-    let dir_roots: std::collections::HashMap<String, String> = crate::db::dir_config::list_dirs(&conn)
-        .map_err(|e| format!("{e}"))?
-        .into_iter()
-        .map(|d| (d.id, d.path))
-        .collect();
+    let dir_roots: std::collections::HashMap<String, String> =
+        crate::db::dir_config::list_dirs(&conn)
+            .map_err(|e| format!("{e}"))?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
 
     let mut restored = 0u64;
     for id in ids {
-        let Some(rec) = crate::db::tracker::get_file_by_id(&conn, id).map_err(|e| format!("{e}"))? else {
+        let Some(rec) =
+            crate::db::tracker::get_file_by_id(&conn, id).map_err(|e| format!("{e}"))?
+        else {
             continue;
         };
         if rec.status != "deleted" {
@@ -869,7 +1115,10 @@ fn restore_files_core(
         )
         .map_err(|e| format!("restore update failed for {id}: {e}"))?;
 
-        let full_path = crate::scanner::helpers::to_absolute(dir_roots.get(&rec.dir_id).map(String::as_str).unwrap_or(""), &rec.path);
+        let full_path = crate::scanner::helpers::to_absolute(
+            dir_roots.get(&rec.dir_id).map(String::as_str).unwrap_or(""),
+            &rec.path,
+        );
         match indexer.index_file(id, &full_path, &rec.dir_id, None) {
             Ok(()) => restored += 1,
             Err(e) => log::warn!("[RESTORE] 重建索引失败 {}: {e}", rec.path),
@@ -902,15 +1151,19 @@ pub async fn backfill_embeddings(state: State<'_, AppState>) -> Result<BackfillR
 
 mod embeddings;
 pub use embeddings::{
-    ensure_embedding_keepers, run_backfill_chunk_embeddings_public,
-    run_backfill_embeddings_public, schedule_backfill_embeddings, BackfillReport,
+    BackfillReport, ensure_embedding_keepers, run_backfill_chunk_embeddings_public,
+    run_backfill_embeddings_public, schedule_backfill_embeddings,
 };
 use embeddings::{run_backfill_chunk_embeddings, run_backfill_embeddings};
 
 mod vector_health;
-pub use vector_health::{check_embedding_consistency, claim_legacy_embeddings, corpus_snapshot, has_foreign_vectors, rebuild_embeddings, ClaimLegacyReport, CorpusState, EmbeddingConsistency, RebuildEmbeddingsReport};
 #[cfg(test)]
 use embeddings::{existing_chunk_indexes, missing_chunk_embedding_md5s, missing_embedding_rows};
+pub use vector_health::{
+    ClaimLegacyReport, CorpusState, EmbeddingConsistency, RebuildEmbeddingsReport,
+    check_embedding_consistency, claim_legacy_embeddings, corpus_snapshot, has_foreign_vectors,
+    rebuild_embeddings,
+};
 
 /// Tauri command: manually trigger chunk-embedding backfill.
 #[tauri::command]
@@ -922,7 +1175,6 @@ pub async fn backfill_chunk_embeddings(
         .await
         .map_err(|e| format!("backfill chunk task failed: {e}"))?
 }
-
 
 /// Summary of a [`reextract_missing_content`] run.
 #[derive(Serialize)]
@@ -1020,7 +1272,11 @@ pub async fn reextract_missing_content(
             "reextract",
             format!("重提取缺失内容完成: {ok} 成功, {failed} 失败"),
         );
-        Ok(ReextractReport { processed: ok + failed, ok, failed })
+        Ok(ReextractReport {
+            processed: ok + failed,
+            ok,
+            failed,
+        })
     })
     .await
     .map_err(|e| format!("task panicked: {e}"))?
@@ -1061,21 +1317,15 @@ pub(crate) fn ensure_content_row(
     // 让它在「质量」页可见、可重试。
     let quality = crate::extractor::quality::compute_quality(
         "",
-        &crate::extractor::quality::ExtractMeta { file_size: Some(1024), ..Default::default() },
+        &crate::extractor::quality::ExtractMeta {
+            file_size: Some(1024),
+            ..Default::default()
+        },
         path.rsplit('.').next().unwrap_or(""),
     );
-    crate::db::tracker::store_content_with_quality(
-        conn,
-        md5,
-        "",
-        false,
-        None,
-        Some(&quality),
-    )
-    .map_err(|e| format!("ensure_content_row store failed: {e}"))?;
-    log::warn!(
-        "[REINDEX] {path}: 重提取后仍无内容行，已补空行（避免从质量页隐身）"
-    );
+    crate::db::tracker::store_content_with_quality(conn, md5, "", false, None, Some(&quality))
+        .map_err(|e| format!("ensure_content_row store failed: {e}"))?;
+    log::warn!("[REINDEX] {path}: 重提取后仍无内容行，已补空行（避免从质量页隐身）");
     Ok(())
 }
 
@@ -1156,7 +1406,11 @@ pub async fn backfill_audio_timeline(
         let conn = db_pool.get().map_err(|e| format!("db error: {e}"))?;
         // force 模式不按时间轴过滤，但要按 md5 分组并按 (mtime, md5) 稳定排序，
         // 否则 OFFSET 分页会重复/漏处理。
-        let pending_clause = if force { "" } else { "AND ci.audio_timeline IS NULL" };
+        let pending_clause = if force {
+            ""
+        } else {
+            "AND ci.audio_timeline IS NULL"
+        };
         let sql = format!(
             "SELECT ft.id, ft.dir_id, ft.path
              FROM file_tracking ft
@@ -1170,10 +1424,16 @@ pub async fn backfill_audio_timeline(
              LIMIT ?1 OFFSET ?2"
         );
         let candidates: Vec<(String, String, String)> = {
-            let mut stmt = conn.prepare(&sql).map_err(|e| format!("db prepare error: {e}"))?;
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| format!("db prepare error: {e}"))?;
             let rows = stmt
                 .query_map(rusqlite::params![limit as i64, offset as i64], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
                 })
                 .map_err(|e| format!("db query error: {e}"))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1217,7 +1477,9 @@ pub async fn backfill_audio_timeline(
                         && let Ok(Some(rec)) = tracker::get_file_by_id(&conn, file_id)
                         && let Some(md5) = rec.md5.as_deref()
                     {
-                        if let Err(e) = conn.execute("DELETE FROM doc_embeddings WHERE md5 = ?1", [md5]) {
+                        if let Err(e) =
+                            conn.execute("DELETE FROM doc_embeddings WHERE md5 = ?1", [md5])
+                        {
                             log::warn!("[AUDIO-TL] 作废 doc 向量失败 {md5}: {e}");
                         }
                         if let Err(e) = crate::db::tracker::delete_chunk_embeddings(&conn, md5) {
@@ -1252,7 +1514,12 @@ pub async fn backfill_audio_timeline(
                 format!("音频时间轴回填：{ok} 成功 / {failed} 失败，剩余 {remaining}")
             },
         );
-        Ok(AudioTimelineReport { processed: total, ok, failed, remaining })
+        Ok(AudioTimelineReport {
+            processed: total,
+            ok,
+            failed,
+            remaining,
+        })
     })
     .await
     .map_err(|e| format!("task panicked: {e}"))?
@@ -1324,11 +1591,12 @@ pub async fn reindex_files(
                     // 保证内容行存在：万一 index_file 走了 dedup/早退而没有落库，
                     // 这里补一行（空内容 + 标记），杜绝"文件从质量页隐身"。
                     if let Some(ref md5) = md5_for_check
-                        && let Ok(conn) = db_pool.get() {
-                            if let Err(e) = ensure_content_row(&conn, md5, &rec.path) {
-                                log::warn!("[REINDEX_FILES] ensure_content_row {file_id}: {e}");
-                            }
+                        && let Ok(conn) = db_pool.get()
+                    {
+                        if let Err(e) = ensure_content_row(&conn, md5, &rec.path) {
+                            log::warn!("[REINDEX_FILES] ensure_content_row {file_id}: {e}");
                         }
+                    }
                     ok += 1;
                 }
                 Err(e) => {
@@ -1338,23 +1606,30 @@ pub async fn reindex_files(
                 }
             }
         }
-        Ok(ReextractReport { processed: ok + failed, ok, failed })
+        Ok(ReextractReport {
+            processed: ok + failed,
+            ok,
+            failed,
+        })
     })
     .await
     .map_err(|e| format!("task panicked: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_index_errors(state: State<'_, AppState>, limit: Option<usize>) -> Result<Vec<tracker::IndexError>, String> {
+pub fn get_index_errors(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<tracker::IndexError>, String> {
     let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
     tracker::get_index_errors(&conn, limit.unwrap_or(50)).map_err(|e| format!("{e}"))
 }
 
 mod verify;
 pub use verify::VerifyReport;
-pub(crate) use verify::reextract_one;
 #[cfg(test)]
 use verify::next_reextract_state;
+pub(crate) use verify::reextract_one;
 use verify::run_verify_core;
 
 /// Verify index-content validity: files marked indexed=1 but whose extracted
@@ -1458,8 +1733,7 @@ pub async fn re_extract_low_quality(
     tokio::task::spawn_blocking(move || {
         let _guard = crate::state::TaskGuard::new("re-extract-low");
         let conn = db_pool.get().map_err(|e| format!("db error: {e}"))?;
-        let rows = tracker::get_low_quality_files(&conn, 0.5, limit)
-            .map_err(|e| format!("{e}"))?;
+        let rows = tracker::get_low_quality_files(&conn, 0.5, limit).map_err(|e| format!("{e}"))?;
         drop(conn);
 
         let mut processed = 0usize;
@@ -1505,9 +1779,16 @@ pub async fn re_extract_low_quality(
         }
         crate::state::push_task_brief(
             "re-extract-low",
-            format!("低质量文件重提取完成: {processed} 处理, {ok} 成功, {failed} 失败, {exhausted} 耗尽"),
+            format!(
+                "低质量文件重提取完成: {processed} 处理, {ok} 成功, {failed} 失败, {exhausted} 耗尽"
+            ),
         );
-        Ok(QualityReextractReport { processed, ok, failed, exhausted })
+        Ok(QualityReextractReport {
+            processed,
+            ok,
+            failed,
+            exhausted,
+        })
     })
     .await
     .map_err(|e| format!("task panicked: {e}"))?
@@ -1562,21 +1843,21 @@ pub(crate) fn run_quality_backfill(
 
         // 源文件大小：区分"本来就没有正文"（空文件）与"抽不出正文"（真问题）。
         if let (Some(dir_id), Some(rel)) = (&row.dir_id, &row.rel_path)
-            && let Some(root) = dir_roots.get(dir_id) {
-                let abs = crate::scanner::helpers::to_absolute(root, rel);
-                meta.file_size = std::fs::metadata(&abs).ok().map(|m| m.len());
-                if ext == "pdf" {
-                    meta.page_count = crate::extractor::pdf::get_pdf_page_count(&abs).ok();
-                } else if matches!(
-                    ext.as_str(),
-                    "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tiff" | "tif"
-                ) {
-                    meta.image_dims = ::image::image_dimensions(&abs).ok();
-                }
+            && let Some(root) = dir_roots.get(dir_id)
+        {
+            let abs = crate::scanner::helpers::to_absolute(root, rel);
+            meta.file_size = std::fs::metadata(&abs).ok().map(|m| m.len());
+            if ext == "pdf" {
+                meta.page_count = crate::extractor::pdf::get_pdf_page_count(&abs).ok();
+            } else if matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tiff" | "tif"
+            ) {
+                meta.image_dims = ::image::image_dimensions(&abs).ok();
             }
+        }
 
-        let quality =
-            crate::extractor::quality::compute_quality(&row.text_content, &meta, &ext);
+        let quality = crate::extractor::quality::compute_quality(&row.text_content, &meta, &ext);
         let flags_json = crate::extractor::quality::flags_to_json(&quality.flags);
         if let Err(e) =
             tracker::update_content_quality(conn, &row.md5, quality.score as f64, &flags_json)
@@ -1600,11 +1881,8 @@ pub async fn backfill_quality(
     tokio::task::spawn_blocking(move || {
         let _guard = crate::state::TaskGuard::new("quality-backfill");
         let conn = db_pool.get().map_err(|e| format!("db error: {e}"))?;
-        let (processed, scored) =
-            run_quality_backfill(&conn, limit).map_err(|e| format!("{e}"))?;
-        log::info!(
-            "[QUALITY-BACKFILL] done: {processed} processed, {scored} scored"
-        );
+        let (processed, scored) = run_quality_backfill(&conn, limit).map_err(|e| format!("{e}"))?;
+        log::info!("[QUALITY-BACKFILL] done: {processed} processed, {scored} scored");
         crate::state::push_task_brief(
             "quality-backfill",
             format!("质量评分回填完成: {processed} 处理, {scored} 评分"),
@@ -1618,10 +1896,7 @@ pub async fn backfill_quality(
 /// Manual re-index of a single file. Looks up the DB record, resolves the
 /// full disk path from dir_config, and re-extracts + re-indexes.
 #[tauri::command]
-pub async fn reindex_file(
-    state: State<'_, AppState>,
-    file_id: String,
-) -> Result<(), String> {
+pub async fn reindex_file(state: State<'_, AppState>, file_id: String) -> Result<(), String> {
     let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
     let rec = tracker::get_file_by_id(&conn, &file_id)
         .map_err(|e| format!("{e}"))?
@@ -1636,7 +1911,9 @@ pub async fn reindex_file(
     let rel_path = rec.path.clone();
     let full_path = crate::scanner::helpers::to_absolute(&dir.path, &rec.path);
     drop(conn);
-    state.indexer.index_file(&file_id, &full_path, &rec.dir_id, None)
+    state
+        .indexer
+        .index_file(&file_id, &full_path, &rec.dir_id, None)
         .map_err(|e| format!("{e}"))?;
     if let Some(md5) = md5
         && let Ok(conn) = state.db.get()
@@ -1665,8 +1942,8 @@ mod tests {
             ("x/a.mp3", "same-md5", 1),
             ("x/b.mp3", "same-md5", 1), // 同内容重复文件 → 只算一次
             ("x/c.wav", "other-md5", 1),
-            ("x/d.pdf", "pdf-md5", 1),  // 非音频
-            ("x/e.mp3", "pending", 0),  // 未索引完
+            ("x/d.pdf", "pdf-md5", 1), // 非音频
+            ("x/e.mp3", "pending", 0), // 未索引完
         ] {
             tracker::upsert_file(&conn, path, "d1", 0, 1, Some(md5)).unwrap();
             let fid = tracker::get_file_by_path(&conn, path).unwrap().unwrap().id;
@@ -1744,8 +2021,18 @@ mod tests {
         // 无时间轴 → 空
         assert!(tracker::get_audio_timeline(&conn, "m1").is_empty());
         let segs = vec![
-            crate::transcript::AudioSegment { start_ms: 0, end_ms: 2_000, speaker: Some(1), text: "第一句".into() },
-            crate::transcript::AudioSegment { start_ms: 2_000, end_ms: 4_000, speaker: None, text: "第二句".into() },
+            crate::transcript::AudioSegment {
+                start_ms: 0,
+                end_ms: 2_000,
+                speaker: Some(1),
+                text: "第一句".into(),
+            },
+            crate::transcript::AudioSegment {
+                start_ms: 2_000,
+                end_ms: 4_000,
+                speaker: None,
+                text: "第二句".into(),
+            },
         ];
         tracker::store_audio_timeline(&conn, "m1", &segs).unwrap();
         assert_eq!(tracker::get_audio_timeline(&conn, "m1"), segs);
@@ -1765,7 +2052,9 @@ mod tests {
         assert!(row.is_some(), "必须补出内容行");
         assert_eq!(row.unwrap(), "", "补的行应为空正文");
         // 质量分应为 0（列在待处理里），不算"已修好"
-        let (score, _, _) = tracker::get_content_quality(&conn, "md5miss").unwrap().unwrap();
+        let (score, _, _) = tracker::get_content_quality(&conn, "md5miss")
+            .unwrap()
+            .unwrap();
         assert_eq!(score, Some(0.0));
 
         // 已有正文 → 绝不能覆盖
@@ -1805,7 +2094,8 @@ mod tests {
 
         // 属于**别的模型空间**的向量不是缺口：自动回填不该顺手把整库重嵌
         // （用户选了"仅切换，语义检索暂停"就必须真暂停）。换空间走显式重建。
-        conn.execute("UPDATE doc_embeddings SET model_fp='other-fp'", []).unwrap();
+        conn.execute("UPDATE doc_embeddings SET model_fp='other-fp'", [])
+            .unwrap();
         let rows = missing_embedding_rows(&conn).unwrap();
         assert_eq!(rows.len(), 1, "只剩真正没有向量的 md5a：{rows:?}");
         assert_eq!(rows[0].1, "md5a");
@@ -1833,7 +2123,11 @@ mod tests {
         .unwrap();
 
         let rows = missing_embedding_rows(&conn).unwrap();
-        assert_eq!(rows.len(), 1, "content re-extracted after the embedding must be selected");
+        assert_eq!(
+            rows.len(),
+            1,
+            "content re-extracted after the embedding must be selected"
+        );
         assert_eq!(rows[0].0, id);
     }
 
@@ -1845,13 +2139,20 @@ mod tests {
         use crate::search::IndexManager;
         use std::sync::Arc;
 
-        let db_path = std::env::temp_dir().join(format!("verifydown_pool_{}.db", std::process::id()));
+        let db_path =
+            std::env::temp_dir().join(format!("verifydown_pool_{}.db", std::process::id()));
         let pool = crate::db::get_pool(db_path.to_str().unwrap()).unwrap();
         let (fid, indexer) = {
             let c = pool.get().unwrap();
             db::init_db(&c).unwrap();
             db::dir_config::add_dir(
-                &c, isolated_temp_root().to_str().unwrap(), None, None, None, None, true,
+                &c,
+                isolated_temp_root().to_str().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                true,
             )
             .unwrap();
             let d_id = db::dir_config::list_dirs(&c).unwrap().remove(0).id;
@@ -1861,7 +2162,10 @@ mod tests {
             tracker::update_indexed(&c, &fid, Some("md5verify")).unwrap();
             drop(c);
             let im = Arc::new(std::sync::RwLock::new(IndexManager::create_in_ram()));
-            (fid, Arc::new(crate::indexer::IndexerService::new(pool.clone(), im)))
+            (
+                fid,
+                Arc::new(crate::indexer::IndexerService::new(pool.clone(), im)),
+            )
         };
 
         let rpt = run_verify_core(&pool, &indexer, false).unwrap();
@@ -1922,21 +2226,38 @@ mod tests {
             let c = pool.get().unwrap();
             db::init_db(&c).unwrap();
             let tmp_root = isolated_temp_root();
-            db::dir_config::add_dir(&c, tmp_root.to_str().unwrap(), None, None, None, None, true).unwrap();
+            db::dir_config::add_dir(&c, tmp_root.to_str().unwrap(), None, None, None, None, true)
+                .unwrap();
             let d = db::dir_config::list_dirs(&c).unwrap().remove(0);
             let d_id = d.id.clone();
 
             // Fixable: real .txt with content, but stored content faked empty.
             let good = tmp_root.join(format!("verify_good_{}.txt", std::process::id()));
             std::fs::write(&good, "real recovery text").unwrap();
-            let g_id = tracker::upsert_file(&c, good.file_name().unwrap().to_str().unwrap(), &d_id, 100, 10, None).unwrap();
+            let g_id = tracker::upsert_file(
+                &c,
+                good.file_name().unwrap().to_str().unwrap(),
+                &d_id,
+                100,
+                10,
+                None,
+            )
+            .unwrap();
             tracker::store_content(&c, "md5-good", "   ", false, None).unwrap();
             tracker::update_indexed(&c, &g_id, Some("md5-good")).unwrap();
 
             // Unfixable: binary junk .txt — any extraction yields empty.
             let bad = tmp_root.join(format!("verify_bad_{}.txt", std::process::id()));
             std::fs::write(&bad, "\u{0}\u{0}\u{0}\u{0}no text").unwrap();
-            let b_id = tracker::upsert_file(&c, bad.file_name().unwrap().to_str().unwrap(), &d_id, 100, 10, None).unwrap();
+            let b_id = tracker::upsert_file(
+                &c,
+                bad.file_name().unwrap().to_str().unwrap(),
+                &d_id,
+                100,
+                10,
+                None,
+            )
+            .unwrap();
             tracker::store_content(&c, "md5-bad", "", false, None).unwrap();
             tracker::update_indexed(&c, &b_id, Some("md5-bad")).unwrap();
             drop(c);
@@ -1952,7 +2273,9 @@ mod tests {
             let c = pool.get().unwrap();
             let gr = tracker::get_file_by_id(&c, &g_id).unwrap().unwrap();
             assert_eq!(gr.dead_content, 0, "recovered file must not be dead");
-            let content = tracker::get_content(&c, gr.md5.as_deref().unwrap()).unwrap().unwrap();
+            let content = tracker::get_content(&c, gr.md5.as_deref().unwrap())
+                .unwrap()
+                .unwrap();
             assert_eq!(content.trim(), "real recovery text");
 
             let br = tracker::get_file_by_id(&c, &b_id).unwrap().unwrap();
@@ -1976,15 +2299,40 @@ mod tests {
         let (keep_a, keep_b, file_a, file_b, d_id, indexer) = {
             let c = pool.get().unwrap();
             db::init_db(&c).unwrap();
-            let d = db::dir_config::add_dir(&c, tmp_root.to_str().unwrap(), None, None, None, None, true).unwrap();
+            let d = db::dir_config::add_dir(
+                &c,
+                tmp_root.to_str().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
             let d_id = d.id.clone();
 
             let file_a = tmp_root.join(format!("heal_a_{}.txt", std::process::id()));
             let file_b = tmp_root.join(format!("heal_b_{}.txt", std::process::id()));
             std::fs::write(&file_a, "alpha 毛弟 辱骂 内容").unwrap();
             std::fs::write(&file_b, "bravo 聊天记录 内容").unwrap();
-            let keep_a = tracker::upsert_file(&c, file_a.file_name().unwrap().to_str().unwrap(), &d_id, 100, 10, None).unwrap();
-            let keep_b = tracker::upsert_file(&c, file_b.file_name().unwrap().to_str().unwrap(), &d_id, 100, 10, None).unwrap();
+            let keep_a = tracker::upsert_file(
+                &c,
+                file_a.file_name().unwrap().to_str().unwrap(),
+                &d_id,
+                100,
+                10,
+                None,
+            )
+            .unwrap();
+            let keep_b = tracker::upsert_file(
+                &c,
+                file_b.file_name().unwrap().to_str().unwrap(),
+                &d_id,
+                100,
+                10,
+                None,
+            )
+            .unwrap();
             drop(c);
 
             let im = Arc::new(std::sync::RwLock::new(IndexManager::create_in_ram()));
@@ -2019,9 +2367,16 @@ mod tests {
 
         // b 现在真正可被 Tantivy 检索到，且无重复文档。
         {
-            let im = indexer.index_manager.read().unwrap_or_else(|p| p.into_inner());
+            let im = indexer
+                .index_manager
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
             let reader = im.reader_fresh().unwrap();
-            assert_eq!(reader.searcher().num_docs(), 2, "a + 补灌后的 b 都应在索引且不重复");
+            assert_eq!(
+                reader.searcher().num_docs(),
+                2,
+                "a + 补灌后的 b 都应在索引且不重复"
+            );
         }
 
         let _ = std::fs::remove_file(&file_a);
@@ -2043,12 +2398,19 @@ mod tests {
             let c = pool.get().unwrap();
             db::init_db(&c).unwrap();
             let d = db::dir_config::add_dir(
-                &c, isolated_temp_root().to_str().unwrap(), None, None, None, None, true,
+                &c,
+                isolated_temp_root().to_str().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                true,
             )
             .unwrap();
             // 磁盘上不存在，但 DB 标为已索引 → heal 无论如何都重灌不了。
-            let fid = tracker::upsert_file(&c, "definitely_not_on_disk_xyz.pdf", &d.id, 100, 10, None)
-                .unwrap();
+            let fid =
+                tracker::upsert_file(&c, "definitely_not_on_disk_xyz.pdf", &d.id, 100, 10, None)
+                    .unwrap();
             c.execute(
                 "UPDATE file_tracking SET indexed=1, md5='deadbeef' WHERE id=?1",
                 rusqlite::params![fid],
@@ -2056,7 +2418,10 @@ mod tests {
             .unwrap();
             drop(c);
             let im = Arc::new(std::sync::RwLock::new(IndexManager::create_in_ram()));
-            (fid, Arc::new(crate::indexer::IndexerService::new(pool.clone(), im)))
+            (
+                fid,
+                Arc::new(crate::indexer::IndexerService::new(pool.clone(), im)),
+            )
         };
 
         let rpt = run_index_integrity_heal(&pool, &indexer).unwrap();
@@ -2095,11 +2460,28 @@ mod tests {
         let (file_a, d_id, indexer) = {
             let c = pool.get().unwrap();
             db::init_db(&c).unwrap();
-            let d = db::dir_config::add_dir(&c, tmp_root.to_str().unwrap(), None, None, None, None, true).unwrap();
+            let d = db::dir_config::add_dir(
+                &c,
+                tmp_root.to_str().unwrap(),
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
             let d_id = d.id.clone();
             let file_a = tmp_root.join(format!("healdup_a_{}.txt", std::process::id()));
             std::fs::write(&file_a, "dup 内容 alpha").unwrap();
-            let keep_a = tracker::upsert_file(&c, file_a.file_name().unwrap().to_str().unwrap(), &d_id, 100, 10, None).unwrap();
+            let keep_a = tracker::upsert_file(
+                &c,
+                file_a.file_name().unwrap().to_str().unwrap(),
+                &d_id,
+                100,
+                10,
+                None,
+            )
+            .unwrap();
             drop(c);
 
             let im = Arc::new(std::sync::RwLock::new(IndexManager::create_in_ram()));
@@ -2110,8 +2492,15 @@ mod tests {
             indexer.index_file(&keep_a, &file_a, &d_id, None).unwrap();
             indexer.commit_now().unwrap();
 
-            let im = indexer.index_manager.read().unwrap_or_else(|p| p.into_inner());
-            assert_eq!(im.reader_fresh().unwrap().searcher().num_docs(), 2, "先制造重复文档");
+            let im = indexer
+                .index_manager
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            assert_eq!(
+                im.reader_fresh().unwrap().searcher().num_docs(),
+                2,
+                "先制造重复文档"
+            );
             drop(im);
             (file_a, d_id, indexer)
         };
@@ -2121,7 +2510,10 @@ mod tests {
         assert_eq!(rpt.healed, 0, "{rpt:?}");
 
         {
-            let im = indexer.index_manager.read().unwrap_or_else(|p| p.into_inner());
+            let im = indexer
+                .index_manager
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
             let reader = im.reader_fresh().unwrap();
             assert_eq!(reader.searcher().num_docs(), 1, "去重后只剩一份");
         }
@@ -2138,14 +2530,28 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::init_db(&conn).unwrap();
         // md5-a: 3 块全缺向量（缺 3）
-        let long_a = format!("{}。{}。{}。", "甲".repeat(5000), "乙".repeat(5000), "丙".repeat(5000));
+        let long_a = format!(
+            "{}。{}。{}。",
+            "甲".repeat(5000),
+            "乙".repeat(5000),
+            "丙".repeat(5000)
+        );
         crate::db::tracker::store_content(&conn, "md5-a", &long_a, false, None).unwrap();
         let wa = crate::db::chunks::chunk_text(&long_a);
-        assert!(wa.len() >= 3, "expected >=3 chunks for long_a, got {}", wa.len());
+        assert!(
+            wa.len() >= 3,
+            "expected >=3 chunks for long_a, got {}",
+            wa.len()
+        );
         crate::db::chunks::replace_chunks(&conn, "md5-a", &wa).unwrap();
 
         // md5-b: 3 块但已有 2 块向量（缺 1）
-        let long_b = format!("{}。{}。{}。", "子".repeat(5000), "丑".repeat(5000), "寅".repeat(5000));
+        let long_b = format!(
+            "{}。{}。{}。",
+            "子".repeat(5000),
+            "丑".repeat(5000),
+            "寅".repeat(5000)
+        );
         crate::db::tracker::store_content(&conn, "md5-b", &long_b, false, None).unwrap();
         let wb = crate::db::chunks::chunk_text(&long_b);
         assert!(wb.len() >= 3);
@@ -2154,13 +2560,23 @@ mod tests {
         assert!(chunks_b.len() >= 3);
         // 给 md5-b 前 2 块补向量（用 DB 里的真实 chunk_index）
         for c in chunks_b.iter().take(2) {
-            crate::db::tracker::upsert_chunk_embedding(&conn, "md5-b", c.chunk_index, &[1.0, 2.0, 3.0], "fp").unwrap();
+            crate::db::tracker::upsert_chunk_embedding(
+                &conn,
+                "md5-b",
+                c.chunk_index,
+                &[1.0, 2.0, 3.0],
+                "fp",
+            )
+            .unwrap();
         }
 
         let rows = missing_chunk_embedding_md5s(&conn, 10).unwrap();
         // 缺得少的 md5-b（缺 1）应排在 md5-a（缺 3）前面
         assert_eq!(rows.len(), 2, "both docs have missing chunks: {rows:?}");
-        assert_eq!(rows[0], "md5-b", "fewest-missing should come first: {rows:?}");
+        assert_eq!(
+            rows[0], "md5-b",
+            "fewest-missing should come first: {rows:?}"
+        );
         assert_eq!(rows[1], "md5-a");
 
         // existing_chunk_indexes 只返回已嵌块
@@ -2215,22 +2631,41 @@ mod tests {
     fn backfill_quality_scores_text_without_file_access() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::run_migrations(&conn).unwrap();
-        crate::db::dir_config::add_dir(&conn, "/nonexistent", None, None, None, None, true).unwrap();
+        crate::db::dir_config::add_dir(&conn, "/nonexistent", None, None, None, None, true)
+            .unwrap();
         let d = crate::db::dir_config::list_dirs(&conn).unwrap().remove(0);
 
-        let fid_a = crate::db::tracker::upsert_file(&conn, "a.txt", &d.id, 100, 10, Some("md5_a")).unwrap();
+        let fid_a =
+            crate::db::tracker::upsert_file(&conn, "a.txt", &d.id, 100, 10, Some("md5_a")).unwrap();
         crate::db::tracker::update_indexed(&conn, &fid_a, Some("md5_a")).unwrap();
-        crate::db::tracker::store_content(&conn, "md5_a", "Hello World 你好世界 test text 12345", false, None).unwrap();
+        crate::db::tracker::store_content(
+            &conn,
+            "md5_a",
+            "Hello World 你好世界 test text 12345",
+            false,
+            None,
+        )
+        .unwrap();
 
-        let fid_b = crate::db::tracker::upsert_file(&conn, "b.pdf", &d.id, 100, 10, Some("md5_b")).unwrap();
+        let fid_b =
+            crate::db::tracker::upsert_file(&conn, "b.pdf", &d.id, 100, 10, Some("md5_b")).unwrap();
         crate::db::tracker::update_indexed(&conn, &fid_b, Some("md5_b")).unwrap();
-        crate::db::tracker::store_content(&conn, "md5_b", "PDF extracted text content here with enough chars", false, None).unwrap();
+        crate::db::tracker::store_content(
+            &conn,
+            "md5_b",
+            "PDF extracted text content here with enough chars",
+            false,
+            None,
+        )
+        .unwrap();
 
         let missing = crate::db::tracker::get_content_missing_quality(&conn, 100).unwrap();
         assert_eq!(missing.len(), 2);
 
         for row in &missing {
-            let ext = row.rel_path.as_deref()
+            let ext = row
+                .rel_path
+                .as_deref()
                 .and_then(|p| std::path::Path::new(p).extension())
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
@@ -2244,17 +2679,28 @@ mod tests {
                 file_size: None,
                 ..Default::default()
             };
-            let quality = crate::extractor::quality::compute_quality(&row.text_content, &meta, &ext);
+            let quality =
+                crate::extractor::quality::compute_quality(&row.text_content, &meta, &ext);
             let flags_json = crate::extractor::quality::flags_to_json(&quality.flags);
-            crate::db::tracker::update_content_quality(&conn, &row.md5, quality.score as f64, &flags_json).unwrap();
+            crate::db::tracker::update_content_quality(
+                &conn,
+                &row.md5,
+                quality.score as f64,
+                &flags_json,
+            )
+            .unwrap();
         }
 
         let still_missing = crate::db::tracker::get_content_missing_quality(&conn, 100).unwrap();
         assert_eq!(still_missing.len(), 0, "all rows should be scored");
 
-        let (score_a, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_a").unwrap().unwrap();
+        let (score_a, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_a")
+            .unwrap()
+            .unwrap();
         assert!(score_a.unwrap() > 0.5, "score_a={score_a:?}");
-        let (score_b, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_b").unwrap().unwrap();
+        let (score_b, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_b")
+            .unwrap()
+            .unwrap();
         assert!(score_b.unwrap() > 0.5, "score_b={score_b:?}");
     }
 
@@ -2262,12 +2708,21 @@ mod tests {
     fn run_quality_backfill_scores_missing_rows_via_shared_helper() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::run_migrations(&conn).unwrap();
-        crate::db::dir_config::add_dir(&conn, "/nonexistent", None, None, None, None, true).unwrap();
+        crate::db::dir_config::add_dir(&conn, "/nonexistent", None, None, None, None, true)
+            .unwrap();
         let d = crate::db::dir_config::list_dirs(&conn).unwrap().remove(0);
 
-        let fid = crate::db::tracker::upsert_file(&conn, "a.txt", &d.id, 100, 10, Some("md5_a")).unwrap();
+        let fid =
+            crate::db::tracker::upsert_file(&conn, "a.txt", &d.id, 100, 10, Some("md5_a")).unwrap();
         crate::db::tracker::update_indexed(&conn, &fid, Some("md5_a")).unwrap();
-        crate::db::tracker::store_content(&conn, "md5_a", "Hello World 你好世界 test text 12345", false, None).unwrap();
+        crate::db::tracker::store_content(
+            &conn,
+            "md5_a",
+            "Hello World 你好世界 test text 12345",
+            false,
+            None,
+        )
+        .unwrap();
 
         let (processed, scored) = run_quality_backfill(&conn, 100).unwrap();
         assert_eq!(processed, 1);
@@ -2276,7 +2731,9 @@ mod tests {
         let still_missing = crate::db::tracker::get_content_missing_quality(&conn, 100).unwrap();
         assert_eq!(still_missing.len(), 0);
 
-        let (score, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_a").unwrap().unwrap();
+        let (score, _, _) = crate::db::tracker::get_content_quality(&conn, "md5_a")
+            .unwrap()
+            .unwrap();
         assert!(score.unwrap() > 0.5);
     }
 }
@@ -2296,13 +2753,23 @@ mod clear_index_tables_tests {
         crate::db::dir_config::add_dir(&conn, "/d", None, None, None, None, true).unwrap();
         let d = crate::db::dir_config::list_dirs(&conn).unwrap().remove(0);
         let id = crate::db::tracker::upsert_file(&conn, "a.txt", &d.id, 1, 10, None).unwrap();
-        crate::db::tracker::upsert_embedding(&conn, "clear-md5", &[0.1, 0.2, 0.3, 0.4], "fp").unwrap();
+        crate::db::tracker::upsert_embedding(&conn, "clear-md5", &[0.1, 0.2, 0.3, 0.4], "fp")
+            .unwrap();
         crate::db::tracker::upsert_summary(&conn, &id, "summary").unwrap();
 
         clear_index_tables(&conn);
 
-        assert_eq!(crate::db::tracker::get_files_by_dir(&conn, &d.id).unwrap().len(), 0);
+        assert_eq!(
+            crate::db::tracker::get_files_by_dir(&conn, &d.id)
+                .unwrap()
+                .len(),
+            0
+        );
         assert_eq!(crate::db::tracker::count_embeddings(&conn).unwrap(), 0);
-        assert!(crate::db::tracker::get_summary(&conn, &id).unwrap().is_none());
+        assert!(
+            crate::db::tracker::get_summary(&conn, &id)
+                .unwrap()
+                .is_none()
+        );
     }
 }

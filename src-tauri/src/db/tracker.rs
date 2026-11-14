@@ -120,7 +120,10 @@ pub fn mark_deleted(conn: &Connection, file_id: &str) -> Result<()> {
 /// freshly-walked record is superseded by a moved file's original record.
 pub fn hard_delete_file(conn: &Connection, file_id: &str) -> Result<()> {
     let n = conn
-        .execute("DELETE FROM file_tracking WHERE id=?1", rusqlite::params![file_id])
+        .execute(
+            "DELETE FROM file_tracking WHERE id=?1",
+            rusqlite::params![file_id],
+        )
         .context("hard_delete_file failed")?;
     if n == 0 {
         anyhow::bail!("file not found: {file_id}");
@@ -128,12 +131,23 @@ pub fn hard_delete_file(conn: &Connection, file_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn update_file_path(conn: &Connection, file_id: &str, new_path: &str, new_dir_id: &str) -> Result<()> {
+pub fn update_file_path(
+    conn: &Connection,
+    file_id: &str,
+    new_path: &str,
+    new_dir_id: &str,
+) -> Result<()> {
     let file_ext = extension_of(new_path);
     let n = conn
         .execute(
             "UPDATE file_tracking SET path=?1, dir_id=?2, file_ext=?3, updated_at=?4 WHERE id=?5",
-            rusqlite::params![new_path, new_dir_id, file_ext, chrono::Utc::now().timestamp(), file_id],
+            rusqlite::params![
+                new_path,
+                new_dir_id,
+                file_ext,
+                chrono::Utc::now().timestamp(),
+                file_id
+            ],
         )
         .context("update_file_path failed")?;
     if n == 0 {
@@ -155,7 +169,9 @@ pub(crate) fn backfill_file_ext(conn: &Connection) -> Result<()> {
         .prepare("SELECT id, path FROM file_tracking WHERE file_ext IS NULL OR file_ext = ''")
         .context("prepare ext backfill")?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .context("query ext backfill rows")?;
     for row in rows {
         let (id, path) = row.context("read ext backfill row")?;
@@ -186,11 +202,12 @@ fn row_to_record(row: &rusqlite::Row) -> rusqlite::Result<FileRecord> {
     })
 }
 
-const SEL: &str =
-    "SELECT id,path,dir_id,mtime,size,md5,status,indexed,error_msg,created_at,updated_at,dead_content FROM file_tracking";
+const SEL: &str = "SELECT id,path,dir_id,mtime,size,md5,status,indexed,error_msg,created_at,updated_at,dead_content FROM file_tracking";
 
 pub fn get_file_by_id(conn: &Connection, file_id: &str) -> Result<Option<FileRecord>> {
-    let mut s = conn.prepare(&format!("{SEL} WHERE id=?1")).context("prepare get_file_by_id")?;
+    let mut s = conn
+        .prepare(&format!("{SEL} WHERE id=?1"))
+        .context("prepare get_file_by_id")?;
     let mut rows = s.query_map(rusqlite::params![file_id], row_to_record)?;
     Ok(rows.next().transpose()?)
 }
@@ -202,11 +219,15 @@ pub fn get_files_by_ids(conn: &Connection, ids: &[String]) -> Result<Vec<Option<
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
     let sql = format!("{SEL} WHERE id IN ({placeholders})");
     let mut s = conn.prepare(&sql).context("prepare get_files_by_ids")?;
-    let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-        ids.iter().map(|s| s as &dyn rusqlite::types::ToSql).collect();
+    let param_refs: Vec<&dyn rusqlite::types::ToSql> = ids
+        .iter()
+        .map(|s| s as &dyn rusqlite::types::ToSql)
+        .collect();
     let rows = s
         .query_map(param_refs.as_slice(), row_to_record)
         .context("query get_files_by_ids")?;
@@ -218,7 +239,9 @@ pub fn get_files_by_ids(conn: &Connection, ids: &[String]) -> Result<Vec<Option<
 }
 
 pub fn get_file_by_path(conn: &Connection, path: &str) -> Result<Option<FileRecord>> {
-    let mut s = conn.prepare(&format!("{SEL} WHERE path=?1")).context("prepare get_file_by_path")?;
+    let mut s = conn
+        .prepare(&format!("{SEL} WHERE path=?1"))
+        .context("prepare get_file_by_path")?;
     let mut rows = s.query_map(rusqlite::params![path], row_to_record)?;
     Ok(rows.next().transpose()?)
 }
@@ -234,13 +257,20 @@ pub fn escape_like(s: &str) -> String {
 }
 
 /// Search files by path fragment (LIKE %path%). Returns at most `limit` file IDs.
-pub fn search_file_ids_by_path_fragment(conn: &Connection, fragment: &str, limit: usize) -> Result<Vec<String>> {
+pub fn search_file_ids_by_path_fragment(
+    conn: &Connection,
+    fragment: &str,
+    limit: usize,
+) -> Result<Vec<String>> {
     let like = format!("%{}%", escape_like(fragment));
     let mut s = conn.prepare(
         "SELECT id FROM file_tracking WHERE lower(path) LIKE ?1 ESCAPE '\\' AND status='active' ORDER BY path LIMIT ?2"
     ).context("prepare search_file_ids_by_path_fragment")?;
-    let rows = s.query_map(rusqlite::params![like, limit as i64], |row| row.get::<_, String>(0))?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().context("collect search_file_ids_by_path_fragment")
+    let rows = s.query_map(rusqlite::params![like, limit as i64], |row| {
+        row.get::<_, String>(0)
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect search_file_ids_by_path_fragment")
 }
 
 pub fn get_files_by_dir(conn: &Connection, dir_id: &str) -> Result<Vec<FileRecord>> {
@@ -248,22 +278,27 @@ pub fn get_files_by_dir(conn: &Connection, dir_id: &str) -> Result<Vec<FileRecor
         .prepare(&format!("{SEL} WHERE dir_id=?1 ORDER BY path"))
         .context("prepare get_files_by_dir")?;
     let rows = s.query_map(rusqlite::params![dir_id], row_to_record)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().context("collect files_by_dir")
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect files_by_dir")
 }
 
 pub fn count_files_by_dir(conn: &Connection, dir_id: &str) -> Result<u64> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM file_tracking WHERE dir_id=?1",
-        rusqlite::params![dir_id],
-        |r| r.get(0),
-    )
-    .context("count_files_by_dir failed")?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM file_tracking WHERE dir_id=?1",
+            rusqlite::params![dir_id],
+            |r| r.get(0),
+        )
+        .context("count_files_by_dir failed")?;
     Ok(count as u64)
 }
 
 pub fn delete_files_by_dir(conn: &Connection, dir_id: &str) -> Result<u64> {
     let n = conn
-        .execute("DELETE FROM file_tracking WHERE dir_id=?1", rusqlite::params![dir_id])
+        .execute(
+            "DELETE FROM file_tracking WHERE dir_id=?1",
+            rusqlite::params![dir_id],
+        )
         .context("delete_files_by_dir failed")?;
     Ok(n as u64)
 }
@@ -289,8 +324,8 @@ pub fn count_other_active_files_with_md5(
 }
 
 pub fn migrate_paths_to_relative(conn: &Connection) -> Result<u64> {
-    let dirs = crate::db::dir_config::list_dirs(conn)
-        .context("failed to list dirs for migration")?;
+    let dirs =
+        crate::db::dir_config::list_dirs(conn).context("failed to list dirs for migration")?;
     let mut count = 0u64;
     for dir in &dirs {
         // Norm 相对化必须分隔符无关：Windows 老库里 dir.path 可能是反斜杠或
@@ -370,9 +405,8 @@ pub fn absorb_subdir(
     sub_rel: &str,
 ) -> Result<u64> {
     let prefix = format!("{sub_rel}/");
-    let tx = conn.unchecked_transaction().context("begin absorb txn")?;
 
-    let rows = tx
+    let rows = conn
         .prepare("SELECT id, path, md5 FROM file_tracking WHERE dir_id=?1")
         .context("prepare absorb select")?
         .query_map(rusqlite::params![sub_dir_id], |row| {
@@ -389,14 +423,13 @@ pub fn absorb_subdir(
     for (id, path, md5) in rows {
         let new_path = format!("{prefix}{path}");
         let file_ext = extension_of(&new_path);
-        tx.execute(
+        conn.execute(
             "UPDATE file_tracking SET path=?1, file_ext=?2, dir_id=?3, indexed=0, md5=?4, error_msg=NULL WHERE id=?5",
             rusqlite::params![new_path, file_ext, parent_dir_id, md5, id],
         )
         .context("absorb update row")?;
     }
 
-    tx.commit().context("commit absorb txn")?;
     Ok(count as u64)
 }
 
@@ -413,7 +446,8 @@ pub fn get_files_needing_index(conn: &Connection, limit: usize) -> Result<Vec<Fi
         ))
         .context("prepare get_files_needing_index")?;
     let rows = s.query_map(rusqlite::params![limit as i64], row_to_record)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().context("collect needing_index")
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect needing_index")
 }
 
 /// Files marked indexed but whose extracted content is empty (trimmed length
@@ -427,7 +461,8 @@ pub fn find_empty_content_files(conn: &Connection) -> Result<Vec<FileRecord>> {
         ))
         .context("prepare find_empty_content_files")?;
     let rows = s.query_map([], row_to_record)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().context("collect find_empty_content_files")
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect find_empty_content_files")
 }
 
 /// Files confirmed empty-content (dead_content=1) — only reachable via
@@ -437,7 +472,8 @@ pub fn find_dead_files(conn: &Connection) -> Result<Vec<FileRecord>> {
         .prepare(&format!("{SEL} WHERE dead_content=1 AND status='active'"))
         .context("prepare find_dead_files")?;
     let rows = s.query_map([], row_to_record)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().context("collect find_dead_files")
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect find_dead_files")
 }
 
 pub fn update_indexed(conn: &Connection, file_id: &str, md5: Option<&str>) -> Result<()> {
@@ -447,14 +483,18 @@ pub fn update_indexed(conn: &Connection, file_id: &str, md5: Option<&str>) -> Re
             rusqlite::params![md5, chrono::Utc::now().timestamp(), file_id],
         )
         .context("update_indexed failed")?;
-    if n == 0 { anyhow::bail!("file not found: {file_id}"); }
+    if n == 0 {
+        anyhow::bail!("file not found: {file_id}");
+    }
     Ok(())
 }
 
 /// Bulk-update indexing status in a single transaction. `batch` is
 /// `(file_id, md5)` pairs. One commit instead of N autocommits.
 pub fn update_indexed_batch(conn: &Connection, batch: &[(String, String)]) -> Result<()> {
-    let tx = conn.unchecked_transaction().context("update_indexed_batch tx start failed")?;
+    let tx = conn
+        .unchecked_transaction()
+        .context("update_indexed_batch tx start failed")?;
     {
         let mut stmt = tx
             .prepare(
@@ -463,7 +503,8 @@ pub fn update_indexed_batch(conn: &Connection, batch: &[(String, String)]) -> Re
             .context("update_indexed_batch prepare failed")?;
         let now = chrono::Utc::now().timestamp();
         for (file_id, md5) in batch {
-            stmt.execute(rusqlite::params![md5, now, file_id]).context("update_indexed_batch exec failed")?;
+            stmt.execute(rusqlite::params![md5, now, file_id])
+                .context("update_indexed_batch exec failed")?;
         }
     }
     tx.commit().context("update_indexed_batch commit failed")?;
@@ -499,7 +540,9 @@ pub fn mark_failed(conn: &Connection, file_id: &str, error: &str) -> Result<()> 
             rusqlite::params![error, chrono::Utc::now().timestamp(), file_id],
         )
         .context("mark_failed failed")?;
-    if n == 0 { anyhow::bail!("file not found: {file_id}"); }
+    if n == 0 {
+        anyhow::bail!("file not found: {file_id}");
+    }
     Ok(())
 }
 
@@ -528,7 +571,9 @@ pub fn mark_extracted(conn: &Connection, file_id: &str, md5: Option<&str>) -> Re
             rusqlite::params![md5, chrono::Utc::now().timestamp(), file_id],
         )
         .context("mark_extracted failed")?;
-    if n == 0 { anyhow::bail!("file not found: {file_id}"); }
+    if n == 0 {
+        anyhow::bail!("file not found: {file_id}");
+    }
     Ok(())
 }
 
@@ -543,12 +588,23 @@ fn run_stats_query(conn: &Connection, clause: &str, param: Option<&str>) -> Resu
     let mut s = conn.prepare(&sql).context("prepare stats")?;
     match param {
         Some(p) => s.query_row(rusqlite::params![p], |row| {
-            Ok(IndexStats { total: row.get::<_,i64>(0)? as u64, indexed: row.get::<_,i64>(1)? as u64, pending: row.get::<_,i64>(2)? as u64, errors: row.get::<_,i64>(3)? as u64 })
+            Ok(IndexStats {
+                total: row.get::<_, i64>(0)? as u64,
+                indexed: row.get::<_, i64>(1)? as u64,
+                pending: row.get::<_, i64>(2)? as u64,
+                errors: row.get::<_, i64>(3)? as u64,
+            })
         }),
         None => s.query_row([], |row| {
-            Ok(IndexStats { total: row.get::<_,i64>(0)? as u64, indexed: row.get::<_,i64>(1)? as u64, pending: row.get::<_,i64>(2)? as u64, errors: row.get::<_,i64>(3)? as u64 })
+            Ok(IndexStats {
+                total: row.get::<_, i64>(0)? as u64,
+                indexed: row.get::<_, i64>(1)? as u64,
+                pending: row.get::<_, i64>(2)? as u64,
+                errors: row.get::<_, i64>(3)? as u64,
+            })
         }),
-    }.context("stats query failed")
+    }
+    .context("stats query failed")
 }
 
 pub fn get_stats(conn: &Connection, dir_id: Option<&str>) -> Result<IndexStats> {
@@ -570,20 +626,30 @@ pub fn get_duplicates(conn: &Connection) -> Result<Vec<DuplicateGroup>> {
         Ok(DuplicateGroup {
             md5: row.get("md5")?,
             count: row.get::<_, i64>("cnt")? as u64,
-            paths: row.get::<_, String>("paths")?.split(',').map(String::from).collect(),
-            file_ids: row.get::<_, String>("ids")?.split(',').map(String::from).collect(),
+            paths: row
+                .get::<_, String>("paths")?
+                .split(',')
+                .map(String::from)
+                .collect(),
+            file_ids: row
+                .get::<_, String>("ids")?
+                .split(',')
+                .map(String::from)
+                .collect(),
         })
     })?;
-    groups.collect::<rusqlite::Result<Vec<_>>>().context("collect duplicates")
+    groups
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("collect duplicates")
 }
 
 mod content;
 pub use content::{
-    count_reextractable, delete_content, get_audio_timeline, get_content, get_content_missing_quality,
-    get_content_ocr_used, get_content_quality, get_contents, get_low_quality_files,
-    get_quality_summary, store_audio_timeline, store_content, store_content_with_quality,
-    store_content_with_quality_and_reextract_count, update_content_quality,
-    update_reextract_state, LowQualityRow, MissingQualityRow, QualitySummary,
+    LowQualityRow, MissingQualityRow, QualitySummary, count_reextractable, delete_content,
+    get_audio_timeline, get_content, get_content_missing_quality, get_content_ocr_used,
+    get_content_quality, get_contents, get_low_quality_files, get_quality_summary,
+    store_audio_timeline, store_content, store_content_with_quality,
+    store_content_with_quality_and_reextract_count, update_content_quality, update_reextract_state,
 };
 
 pub fn get_total_image_files(conn: &Connection) -> Result<u64> {
@@ -621,7 +687,13 @@ pub struct IndexError {
     pub created_at: i64,
 }
 
-pub fn log_index_error(conn: &Connection, file_id: &str, file_path: &str, error_type: &str, error_msg: &str) -> Result<()> {
+pub fn log_index_error(
+    conn: &Connection,
+    file_id: &str,
+    file_path: &str,
+    error_type: &str,
+    error_msg: &str,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO index_errors (file_id, file_path, error_type, error_msg, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![file_id, file_path, error_type, error_msg, chrono::Utc::now().timestamp()],
@@ -652,7 +724,9 @@ pub fn get_index_errors(conn: &Connection, limit: usize) -> Result<Vec<IndexErro
 
 pub fn get_hotwords(conn: &Connection, limit: usize) -> Result<Vec<String>> {
     let mut s = conn.prepare("SELECT word FROM hotword_counts ORDER BY count DESC LIMIT ?1")?;
-    let rows = s.query_map(rusqlite::params![limit as i64], |row| row.get::<_, String>(0))?;
+    let rows = s.query_map(rusqlite::params![limit as i64], |row| {
+        row.get::<_, String>(0)
+    })?;
     let mut result = Vec::new();
     for row in rows {
         result.push(row?);
@@ -711,16 +785,15 @@ pub fn get_unsupported_ext_stats(conn: &Connection) -> Result<Vec<UnsupportedExt
 
 mod embeddings;
 pub use embeddings::{
-    count_by_model_fp, count_chunk_embeddings, delete_chunk_embeddings, delete_embedding_unreferenced,
-    get_all_chunk_embeddings, get_all_embeddings,
+    count_by_model_fp, count_chunk_embeddings, delete_chunk_embeddings,
+    delete_embedding_unreferenced, get_all_chunk_embeddings, get_all_embeddings,
     get_chunk_embeddings_by_md5s, upsert_chunk_embedding, upsert_embedding,
 };
 
 /// All active file ids sharing a content md5 (dedup duplicates).
 pub fn get_files_by_md5(conn: &Connection, md5: &str) -> Result<Vec<String>> {
-    let mut s = conn.prepare(
-        "SELECT id FROM file_tracking WHERE md5 = ?1 AND status = 'active'",
-    )?;
+    let mut s =
+        conn.prepare("SELECT id FROM file_tracking WHERE md5 = ?1 AND status = 'active'")?;
     let rows = s.query_map(rusqlite::params![md5], |row| row.get::<_, String>(0))?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("collect files by md5")
@@ -738,9 +811,7 @@ pub fn path_match_files(conn: &Connection, keywords: &[String]) -> Result<Vec<(S
     if keywords.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sql = String::from(
-        "SELECT id, path FROM file_tracking WHERE status = 'active' AND (",
-    );
+    let mut sql = String::from("SELECT id, path FROM file_tracking WHERE status = 'active' AND (");
     let mut params: Vec<String> = Vec::with_capacity(keywords.len());
     for (i, kw) in keywords.iter().enumerate() {
         if i > 0 {
@@ -763,8 +834,14 @@ pub fn path_match_files(conn: &Connection, keywords: &[String]) -> Result<Vec<(S
             .rsplit(|c| c == '/' || c == '\\')
             .next()
             .unwrap_or(path);
-        let base = keywords.iter().filter(|k| file_name.contains(k.as_str())).count();
-        let total = keywords.iter().filter(|k| path.contains(k.as_str())).count();
+        let base = keywords
+            .iter()
+            .filter(|k| file_name.contains(k.as_str()))
+            .count();
+        let total = keywords
+            .iter()
+            .filter(|k| path.contains(k.as_str()))
+            .count();
         (base, total)
     };
     result.sort_by(|a, b| {
@@ -778,16 +855,22 @@ pub fn path_match_files(conn: &Connection, keywords: &[String]) -> Result<Vec<(S
 }
 
 pub fn count_active_files(conn: &Connection) -> Result<u64> {
-    conn.query_row("SELECT COUNT(*) FROM file_tracking WHERE status = 'active'", [], |r| r.get::<_, i64>(0))
-        .map(|n| n as u64)
-        .context("count active files")
+    conn.query_row(
+        "SELECT COUNT(*) FROM file_tracking WHERE status = 'active'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n as u64)
+    .context("count active files")
 }
 
 /// Number of stored embeddings (for the AI status panel).
 pub fn count_embeddings(conn: &Connection) -> Result<u64> {
-    conn.query_row("SELECT COUNT(*) FROM doc_embeddings", [], |r| r.get::<_, i64>(0))
-        .map(|n| n as u64)
-        .context("count embeddings")
+    conn.query_row("SELECT COUNT(*) FROM doc_embeddings", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|n| n as u64)
+    .context("count embeddings")
 }
 
 /// Store (or replace) a document's LLM-generated summary.
@@ -831,13 +914,14 @@ pub struct ErrorTypeCount {
 pub fn get_quality_report(conn: &Connection) -> Result<QualityReport> {
     let total_active: u64 = count_active_files(conn)?;
 
-    let failed_count: u64 = conn.query_row(
-        "SELECT COUNT(*) FROM file_tracking WHERE status='active' AND indexed=2",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
-    .map(|n| n as u64)
-    .context("count failed")?;
+    let failed_count: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM file_tracking WHERE status='active' AND indexed=2",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n as u64)
+        .context("count failed")?;
 
     let mut stmt = conn
         .prepare("SELECT path FROM file_tracking WHERE status='active' AND indexed=2 LIMIT 10")
@@ -902,7 +986,11 @@ pub fn mark_file_for_reindex(conn: &Connection, file_id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn db() -> Connection { let c = Connection::open_in_memory().unwrap(); crate::db::run_migrations(&c).unwrap(); c }
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::run_migrations(&c).unwrap();
+        c
+    }
 
     fn insert_raw_dir(conn: &Connection, id: &str, path: &str) {
         conn.execute(
@@ -937,10 +1025,18 @@ mod tests {
         assert_eq!(migrated, 3);
 
         let rows = |id: &str| -> Vec<String> {
-            let mut stmt = conn.prepare("SELECT path FROM file_tracking WHERE dir_id=?1 ORDER BY path").unwrap();
-            stmt.query_map([id], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+            let mut stmt = conn
+                .prepare("SELECT path FROM file_tracking WHERE dir_id=?1 ORDER BY path")
+                .unwrap();
+            stmt.query_map([id], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
         };
-        assert_eq!(rows("d1"), vec!["already/relative.txt", "b.txt", "二审/a.pdf"]);
+        assert_eq!(
+            rows("d1"),
+            vec!["already/relative.txt", "b.txt", "二审/a.pdf"]
+        );
         assert_eq!(rows("d2"), vec!["sub/c.md"]);
 
         // Idempotent: second pass is a no-op.
@@ -975,7 +1071,9 @@ mod tests {
         let conn = db();
         let id = upsert_file(&conn, "/a.txt", "d1", 1000, 42, None).unwrap();
         let r = get_file_by_id(&conn, &id).unwrap().unwrap();
-        assert_eq!(r.path, "/a.txt"); assert_eq!(r.size, 42); assert_eq!(r.status, "active");
+        assert_eq!(r.path, "/a.txt");
+        assert_eq!(r.size, 42);
+        assert_eq!(r.status, "active");
     }
 
     #[test]
@@ -985,7 +1083,9 @@ mod tests {
         let id2 = upsert_file(&conn, "/a.txt", "d1", 2000, 99, Some("abc")).unwrap();
         assert_eq!(id1, id2);
         let r = get_file_by_path(&conn, "/a.txt").unwrap().unwrap();
-        assert_eq!(r.mtime, 2000); assert_eq!(r.md5, Some("abc".into())); assert_eq!(r.indexed, 0);
+        assert_eq!(r.mtime, 2000);
+        assert_eq!(r.md5, Some("abc".into()));
+        assert_eq!(r.indexed, 0);
     }
 
     #[test]
@@ -993,7 +1093,10 @@ mod tests {
         let conn = db();
         let id = upsert_file(&conn, "/a.txt", "d1", 1000, 1, None).unwrap();
         mark_deleted(&conn, &id).unwrap();
-        assert_eq!(get_file_by_id(&conn, &id).unwrap().unwrap().status, "deleted");
+        assert_eq!(
+            get_file_by_id(&conn, &id).unwrap().unwrap().status,
+            "deleted"
+        );
         assert!(mark_deleted(&conn, "/nope.txt").is_err());
     }
 
@@ -1058,7 +1161,10 @@ mod tests {
         // Mark dead -> flag set, excluded from auto-verify, in dead list.
         mark_dead_content(&conn, &id).unwrap();
         assert_eq!(get_file_by_id(&conn, &id).unwrap().unwrap().dead_content, 1);
-        assert!(find_empty_content_files(&conn).unwrap().is_empty(), "dead file must be excluded from auto candidates");
+        assert!(
+            find_empty_content_files(&conn).unwrap().is_empty(),
+            "dead file must be excluded from auto candidates"
+        );
         assert_eq!(find_dead_files(&conn).unwrap().len(), 1);
 
         // Successful re-index -> flag cleared (Q6-A).
@@ -1086,9 +1192,18 @@ mod tests {
 
         let candidates = find_empty_content_files(&conn).unwrap();
         let ids: Vec<String> = candidates.iter().map(|r| r.id.clone()).collect();
-        assert!(ids.contains(&b), "empty-text file should be candidate: {ids:?}");
-        assert!(ids.contains(&c), "missing-content file should be candidate: {ids:?}");
-        assert!(!ids.contains(&a), "real-text file must NOT be candidate: {ids:?}");
+        assert!(
+            ids.contains(&b),
+            "empty-text file should be candidate: {ids:?}"
+        );
+        assert!(
+            ids.contains(&c),
+            "missing-content file should be candidate: {ids:?}"
+        );
+        assert!(
+            !ids.contains(&a),
+            "real-text file must NOT be candidate: {ids:?}"
+        );
     }
 
     #[test]
@@ -1113,7 +1228,8 @@ mod tests {
         upsert_file(&conn, "/b.txt", "d1", 1000, 2, Some("dup")).unwrap();
         upsert_file(&conn, "/c.txt", "d1", 1000, 3, Some("uniq")).unwrap();
         let dups = get_duplicates(&conn).unwrap();
-        assert_eq!(dups.len(), 1); assert_eq!(dups[0].count, 2);
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].count, 2);
     }
 
     #[test]
@@ -1205,8 +1321,12 @@ mod tests {
         assert_eq!(all.len(), 2, "读侧按 file_id 展开");
         assert_eq!(all.iter().filter(|(_, v)| v == &vec![1.0]).count(), 2);
         // 删掉 a 后 b 还在引用 → 向量保留。
-        conn.execute("UPDATE file_tracking SET status='deleted' WHERE id='a'", []).unwrap();
-        assert_eq!(delete_embedding_unreferenced(&conn, "md5-dup", "").unwrap(), 0);
+        conn.execute("UPDATE file_tracking SET status='deleted' WHERE id='a'", [])
+            .unwrap();
+        assert_eq!(
+            delete_embedding_unreferenced(&conn, "md5-dup", "").unwrap(),
+            0
+        );
         assert_eq!(count_embeddings(&conn).unwrap(), 1);
         // 非活跃文件不再出现在候选里。
         assert_eq!(get_all_embeddings(&conn, None).unwrap().len(), 1);
@@ -1227,7 +1347,10 @@ mod tests {
         upsert_chunk_embedding(&conn, "m1", 0, &[9.0], "test-fp").unwrap();
         let all = get_all_chunk_embeddings(&conn, None).unwrap();
         assert_eq!(all.len(), 3);
-        assert_eq!(all.iter().find(|(m, i, _)| m == "m1" && *i == 0).unwrap().2, vec![9.0]);
+        assert_eq!(
+            all.iter().find(|(m, i, _)| m == "m1" && *i == 0).unwrap().2,
+            vec![9.0]
+        );
 
         // delete by md5 removes only that md5's chunks.
         delete_chunk_embeddings(&conn, "m1").unwrap();
@@ -1253,7 +1376,11 @@ mod tests {
         assert_eq!(only_old.len(), 1);
         assert_eq!(only_old[0].0, "f1");
 
-        assert!(get_all_embeddings(&conn, Some("fp-missing")).unwrap().is_empty());
+        assert!(
+            get_all_embeddings(&conn, Some("fp-missing"))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(get_all_embeddings(&conn, None).unwrap().len(), 2);
 
         upsert_chunk_embedding(&conn, "m1", 0, &[1.0], "fp-old").unwrap();
@@ -1294,11 +1421,16 @@ mod tests {
         assert!(get_file_by_path(&conn, "b.txt").unwrap().is_none());
         update_file_path(&conn, &id_a, "b.txt", dir_id).unwrap();
 
-        let moved = get_file_by_path(&conn, "b.txt").unwrap().expect("a now owns b.txt");
+        let moved = get_file_by_path(&conn, "b.txt")
+            .unwrap()
+            .expect("a now owns b.txt");
         assert_eq!(moved.id, id_a);
     }
 
-    fn quality_result(score: f32, flags: Vec<crate::extractor::quality::QualityFlag>) -> crate::extractor::quality::QualityResult {
+    fn quality_result(
+        score: f32,
+        flags: Vec<crate::extractor::quality::QualityFlag>,
+    ) -> crate::extractor::quality::QualityResult {
         crate::extractor::quality::QualityResult {
             score,
             printable_ratio: 0.9,
@@ -1317,7 +1449,10 @@ mod tests {
         store_content_with_quality(&conn, "q1", "good text", false, None, Some(&qr)).unwrap();
 
         let (score, reext_count, _conf) = get_content_quality(&conn, "q1").unwrap().unwrap();
-        assert!((score.unwrap() - 0.82).abs() < 0.01, "score should be ~0.82, got {score:?}");
+        assert!(
+            (score.unwrap() - 0.82).abs() < 0.01,
+            "score should be ~0.82, got {score:?}"
+        );
         assert_eq!(reext_count, 0);
     }
 
@@ -1362,7 +1497,8 @@ mod tests {
         let qr_bad = quality_result(0.2, vec![]);
         let qr_ok = quality_result(0.9, vec![]);
         store_content_with_quality(&conn, "md5_a", "bad content here for preview test. extra text to exceed 200 chars pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad", false, None, Some(&qr_bad)).unwrap();
-        store_content_with_quality(&conn, "md5_b", "good content", false, None, Some(&qr_ok)).unwrap();
+        store_content_with_quality(&conn, "md5_b", "good content", false, None, Some(&qr_ok))
+            .unwrap();
 
         let rows = get_low_quality_files(&conn, 0.5, 10).unwrap();
         assert_eq!(rows.len(), 1, "only md5_a is below 0.5");
@@ -1453,7 +1589,13 @@ mod tests {
     fn test_update_content_quality_sets_score_and_flags() {
         let conn = db();
         store_content(&conn, "ucq1", "test", false, None).unwrap();
-        assert!(get_content_quality(&conn, "ucq1").unwrap().unwrap().0.is_none());
+        assert!(
+            get_content_quality(&conn, "ucq1")
+                .unwrap()
+                .unwrap()
+                .0
+                .is_none()
+        );
 
         update_content_quality(&conn, "ucq1", 0.85, r#"["low_printable"]"#).unwrap();
 
@@ -1493,7 +1635,10 @@ mod tests {
         // First failure: still a retry candidate.
         mark_failed(&conn, &id, "boom").unwrap();
         assert!(
-            get_files_needing_index(&conn, 100).unwrap().iter().any(|r| r.id == id),
+            get_files_needing_index(&conn, 100)
+                .unwrap()
+                .iter()
+                .any(|r| r.id == id),
             "first failure should still be retried"
         );
 
@@ -1502,7 +1647,10 @@ mod tests {
             mark_failed(&conn, &id, "boom").unwrap();
         }
         assert!(
-            !get_files_needing_index(&conn, 100).unwrap().iter().any(|r| r.id == id),
+            !get_files_needing_index(&conn, 100)
+                .unwrap()
+                .iter()
+                .any(|r| r.id == id),
             "file must become terminal after {MAX_EXTRACT_ATTEMPTS} failures"
         );
 
@@ -1510,7 +1658,10 @@ mod tests {
         mark_extracted(&conn, &id, Some("md5")).unwrap();
         mark_failed(&conn, &id, "boom").unwrap();
         assert!(
-            get_files_needing_index(&conn, 100).unwrap().iter().any(|r| r.id == id),
+            get_files_needing_index(&conn, 100)
+                .unwrap()
+                .iter()
+                .any(|r| r.id == id),
             "success must reset the retry counter"
         );
     }
@@ -1524,15 +1675,32 @@ mod tests {
         insert_raw_file(&conn, "无关/普通文件.txt", "d1");
 
         let kws = vec!["汪均益".to_string(), "结果".to_string()];
-        let paths: Vec<String> = path_match_files(&conn, &kws).unwrap().into_iter().map(|(_, p)| p).collect();
+        let paths: Vec<String> = path_match_files(&conn, &kws)
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
         // 不命中任何关键词的文件被排除
-        assert!(!paths.iter().any(|p| p.contains("普通文件")), "got: {paths:?}");
+        assert!(
+            !paths.iter().any(|p| p.contains("普通文件")),
+            "got: {paths:?}"
+        );
         // 文件名命中（汪均益.jpg）优先于仅目录命中（一审判决书.pdf 只在目录里命中"汪均益"）
-        let jpg = paths.iter().position(|p| p.ends_with("汪均益.jpg")).expect("jpg hit");
-        let judge = paths.iter().position(|p| p.ends_with("一审判决书.pdf")).expect("judgment hit");
+        let jpg = paths
+            .iter()
+            .position(|p| p.ends_with("汪均益.jpg"))
+            .expect("jpg hit");
+        let judge = paths
+            .iter()
+            .position(|p| p.ends_with("一审判决书.pdf"))
+            .expect("judgment hit");
         assert!(jpg < judge, "文件名命中应排在仅目录命中之前: {paths:?}");
         // 同一库多次调用顺序一致（此前依赖 SQLite 行序，随重建/VACUUM 漂移）
-        let again: Vec<String> = path_match_files(&conn, &kws).unwrap().into_iter().map(|(_, p)| p).collect();
+        let again: Vec<String> = path_match_files(&conn, &kws)
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
         assert_eq!(paths, again, "路径通道名次必须确定性");
     }
 }

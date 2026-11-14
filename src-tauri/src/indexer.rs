@@ -5,8 +5,8 @@
 //! lazily created on first use and shared via a mutex so multiple callers
 //! can batch documents before a single [`commit`](IndexerService::commit).
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -16,13 +16,13 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use md5::Digest;
 use r2d2::Pool;
-use r2d2_sqlite::{rusqlite::Connection, SqliteConnectionManager};
+use r2d2_sqlite::{SqliteConnectionManager, rusqlite::Connection};
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tantivy::IndexWriter;
 
-use crate::search::indexer::Indexer;
 use crate::search::IndexManager;
+use crate::search::indexer::Indexer;
 
 /// High-level indexer that coordinates Tantivy writes, content dedup, and
 /// file-tracking status.
@@ -49,7 +49,7 @@ pub struct IndexerService {
 pub struct BatchJob {
     pub file_id: String,
     pub file_path: PathBuf,
-    pub rel_path: String,  // Relative path for storing in Tantivy index
+    pub rel_path: String, // Relative path for storing in Tantivy index
     pub dir_id: String,
 }
 
@@ -223,13 +223,13 @@ impl IndexerService {
         if file_size > MAX_FILE_SIZE {
             // 大文件：头 + 中 + 尾 采样算指纹（含大小），并把「头 + 尾」作为
             // 待提取内容（与指纹共用同一次读盘）。
-            let (h, head, tail) =
-                match sample_large_fingerprint(&mut reader, file_size, CHUNK_SIZE) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return Err((job.file_id.clone(), format!("fingerprint: {e}")));
-                    }
-                };
+            let (h, head, tail) = match sample_large_fingerprint(&mut reader, file_size, CHUNK_SIZE)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    return Err((job.file_id.clone(), format!("fingerprint: {e}")));
+                }
+            };
             hash = h;
             let mut sampled = head;
             sampled.extend_from_slice(&tail);
@@ -250,7 +250,10 @@ impl IndexerService {
             hash = format!("{:x}", hasher.finalize());
         }
 
-        log::info!("[INDEX] [{}] 开始: {file_name} ({file_ext}, {file_size} B)", job.file_id);
+        log::info!(
+            "[INDEX] [{}] 开始: {file_name} ({file_ext}, {file_size} B)",
+            job.file_id
+        );
 
         // ── 阶段 A：提取前的 DB 读取（借用连接，读完立刻归还）────────────
         //
@@ -343,7 +346,11 @@ impl IndexerService {
                         (t, meta)
                     } else {
                         log::info!("[INDEX] 提取内容过短 ({}), 尝试 OCR 回退", t.len());
-                        match crate::extractor::ocr::ocr_image(&job.file_path, &ocr_lang, ocr_engine.clone()) {
+                        match crate::extractor::ocr::ocr_image(
+                            &job.file_path,
+                            &ocr_lang,
+                            ocr_engine.clone(),
+                        ) {
                             Ok(ocr) if !ocr.is_empty() => {
                                 ocr_used = true;
                                 let mut m = meta;
@@ -362,7 +369,9 @@ impl IndexerService {
                 Err(e) => {
                     log::warn!("[INDEX] 提取失败: {e}, 尝试纯文本回退");
                     let fallback = if file_size <= MAX_FILE_SIZE {
-                        std::str::from_utf8(&raw).ok().map(crate::extractor::sanitize_text)
+                        std::str::from_utf8(&raw)
+                            .ok()
+                            .map(crate::extractor::sanitize_text)
                     } else {
                         None
                     };
@@ -371,9 +380,7 @@ impl IndexerService {
                             (t, crate::extractor::quality::ExtractMeta::default())
                         }
                         Some(_) => {
-                            log::warn!(
-                                "[INDEX] 纯文本回退不可信 (文件: {file_name}), 标记为失败"
-                            );
+                            log::warn!("[INDEX] 纯文本回退不可信 (文件: {file_name}), 标记为失败");
                             return Err((
                                 job.file_id.clone(),
                                 format!("{}: 所有提取方式均失败: {e}", job.file_path.display()),
@@ -383,7 +390,7 @@ impl IndexerService {
                             return Err((
                                 job.file_id.clone(),
                                 format!("{}: 所有提取方式均失败: {e}", job.file_path.display()),
-                            ))
+                            ));
                         }
                     }
                 }
@@ -391,16 +398,19 @@ impl IndexerService {
             // 内存压力把页派发打断时，这份内容只是"一部分页"：**不能**当成成功落库
             // （那就是静默丢正文），直接判失败让扫描稍后重试。
             if crate::load::truncated_since(epoch0) {
-                log::warn!("[LOAD] {file_name}: 内存压力暂停，本次提取只完成部分页 → 判失败稍后重试");
+                log::warn!(
+                    "[LOAD] {file_name}: 内存压力暂停，本次提取只完成部分页 → 判失败稍后重试"
+                );
                 return Err((
                     job.file_id.clone(),
-                    format!(
-                        "内存压力暂停（自适应降级）: {file_name} 仅完成部分页，稍后重试"
-                    ),
+                    format!("内存压力暂停（自适应降级）: {file_name} 仅完成部分页，稍后重试"),
                 ));
             }
             let char_count = extracted.0.chars().count();
-            log::info!("[INDEX] [{}] 提取文字: {file_name} ({char_count} 字符)", job.file_id);
+            log::info!(
+                "[INDEX] [{}] 提取文字: {file_name} ({char_count} 字符)",
+                job.file_id
+            );
             // 时间轴只在"正文确实是提取器产出"时才有效（OCR 回退分支已将其清空）。
             // 去重命中不会走到这里：同 md5 的时间轴库里已存在，无需重写。
             let audio_timeline = extracted.1.audio_timeline.clone();
@@ -579,7 +589,9 @@ impl IndexerService {
             let chunk_total = chunk.len() as u64;
             log::info!(
                 "[INDEX] 处理块 {}-{} / {} (并行提取中)",
-                done + 1, done + chunk_total, total
+                done + 1,
+                done + chunk_total,
+                total
             );
 
             // ── Chunk Phase 1: parallel extraction ─────────────────────
@@ -697,7 +709,11 @@ impl IndexerService {
                 match crate::db::tracker::update_indexed_batch(&conn, &pending_idx) {
                     Ok(()) => {
                         for (file_id, _) in &pending_idx {
-                            results.push(BatchResult { file_id: file_id.clone(), success: true, error: None });
+                            results.push(BatchResult {
+                                file_id: file_id.clone(),
+                                success: true,
+                                error: None,
+                            });
                         }
                         success_count += pending_idx.len() as u64;
                     }
@@ -708,7 +724,11 @@ impl IndexerService {
                             if let Err(rollback) = Indexer::delete_document(writer, file_id) {
                                 log::error!("[INDEX] 回滚文档失败 {}: {rollback}", file_id);
                             }
-                            results.push(BatchResult { file_id: file_id.clone(), success: false, error: Some(err.clone()) });
+                            results.push(BatchResult {
+                                file_id: file_id.clone(),
+                                success: false,
+                                error: Some(err.clone()),
+                            });
                         }
                     }
                 }
@@ -730,8 +750,10 @@ impl IndexerService {
             let chunk_elapsed = chunk_start.elapsed().as_secs_f64();
             log::info!(
                 "[PERF] 块完成: {}-{} ({} ok, {} err), {:.1}MB, {:.1}s, {:.1} 文件/s — 本块立即可搜",
-                done - chunk_total + 1, done,
-                chunk_total, error_count,
+                done - chunk_total + 1,
+                done,
+                chunk_total,
+                error_count,
                 total_bytes as f64 / 1_048_576.0,
                 chunk_elapsed,
                 chunk_total as f64 / chunk_elapsed.max(0.001),
@@ -880,9 +902,16 @@ impl IndexerService {
                 .ok_or_else(|| anyhow::anyhow!("writer poisoned"))?;
 
             Indexer::add_document(
-                w, &data.file_id, &data.file_name, &data.file_ext,
-                &data.dir_id, &data.file_path_str, &data.text,
-                &data.hash, data.mtime, data.file_size,
+                w,
+                &data.file_id,
+                &data.file_name,
+                &data.file_ext,
+                &data.dir_id,
+                &data.file_path_str,
+                &data.text,
+                &data.hash,
+                data.mtime,
+                data.file_size,
             )
             .map_err(|e| anyhow::anyhow!("failed to add document to index: {e}"))?;
 
@@ -899,10 +928,12 @@ impl IndexerService {
             // Periodic auto-commit every N successful files (reuse held writer).
             let count = self.commit_counter.fetch_add(1, Ordering::Relaxed) + 1;
             let interval = self.commit_interval.load(Ordering::Relaxed);
-            if interval > 0 && count.is_multiple_of(interval)
-                && let Err(e) = Indexer::commit(w) {
-                    log::error!("[INDEX] 定期提交失败: {e}");
-                }
+            if interval > 0
+                && count.is_multiple_of(interval)
+                && let Err(e) = Indexer::commit(w)
+            {
+                log::error!("[INDEX] 定期提交失败: {e}");
+            }
 
             Ok(())
         })();
@@ -910,7 +941,13 @@ impl IndexerService {
         if let Err(ref e) = result {
             let error_type = classify_error(e, &file_ext);
             if let Ok(conn) = self.db.get() {
-                let _ = crate::db::tracker::log_index_error(&conn, file_id, &file_path.to_string_lossy(), error_type, &e.to_string());
+                let _ = crate::db::tracker::log_index_error(
+                    &conn,
+                    file_id,
+                    &file_path.to_string_lossy(),
+                    error_type,
+                    &e.to_string(),
+                );
             }
             log::warn!("[INDEX] 失败: {file_name}: {e}");
         }
@@ -918,12 +955,14 @@ impl IndexerService {
         result
     }
 
-/// Remove a file from the Tantivy index and mark it as deleted in the DB.
+    /// Remove a file from the Tantivy index and mark it as deleted in the DB.
     pub fn delete_file(&self, file_id: &str) -> Result<()> {
         let conn = self.db.get().context("failed to get DB connection")?;
 
         let mut guard = self.lock_writer()?;
-        let w = guard.as_mut().ok_or_else(|| anyhow::anyhow!("writer poisoned"))?;
+        let w = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("writer poisoned"))?;
 
         Indexer::delete_document(w, file_id)
             .map_err(|e| anyhow::anyhow!("failed to delete document from index: {e}"))?;
@@ -977,10 +1016,12 @@ impl IndexerService {
     pub fn purge_dir_data(&self, dir_id: &str, deep: bool) -> Result<()> {
         let conn = self.db.get().context("failed to get DB connection")?;
 
-        // Tantivy: one term delete for the whole directory (committed below).
-        self.delete_dir(dir_id)?;
-
-        // ── 一张事务里删完所有按 file_id / dir_id 的行 ──────────────────────────
+        // ── 先提交 DB 事务，再删 Tantivy 文档 ────────────────────────────────────
+        //
+        // 顺序为什么调整：Tantivy 删除失败可通过启动完整性自愈兜底；而 DB 侧若先删
+        // Tantivy 后提交 DB，一旦中间崩溃，会出现「DB 追踪行还在、索引已没」或相反
+        // 的孤儿。先保证 SQLite 事务原子落地，再处理索引侧，可将不一致窗口收进
+        // 单一方向（DB 已清、Tantivy 残留），后者由启动自愈清理。
         //
         // 为什么必须**原子 + 不吞错**：这几条 DELETE 原本各自独立执行、且**失败只 warn**
         // （旧写法），于是在并发写入者（keeper / 周期提交）短暂持锁时会**静默失败**；
@@ -990,7 +1031,9 @@ impl IndexerService {
         // 约 **1/6 轮次**红（`file_tracking(dir_id)=0` 而 `doc_embeddings` ≠ 0）。
         // 顺序也不能变：**先**删按 file_id / md5 的行，**再**删 file_tracking
         // （子查询依赖后者还在）。
-        let tx = conn.unchecked_transaction().context("purge_dir_data: begin")?;
+        let tx = conn
+            .unchecked_transaction()
+            .context("purge_dir_data: begin")?;
         // doc 向量按 **md5** 键（v12）：删「本目录独占」的那些 md5 的向量 ——
         // 仍被其它目录引用的 md5 保留（内容共享，与 chunk_embeddings 同规则）。
         // 放在事务里（而不是交给事后的孤儿清理）是为了**确定性**：这里必须删干净，
@@ -1007,15 +1050,27 @@ impl IndexerService {
             "DELETE FROM doc_summaries  WHERE file_id IN (SELECT id FROM file_tracking WHERE dir_id=?1)",
             "DELETE FROM index_errors   WHERE file_id IN (SELECT id FROM file_tracking WHERE dir_id=?1)",
         ] {
-            tx.execute(sql, [dir_id]).context("purge_dir_data: per-file_id cleanup")?;
+            tx.execute(sql, [dir_id])
+                .context("purge_dir_data: per-file_id cleanup")?;
         }
         tx.execute("DELETE FROM file_tracking WHERE dir_id=?1", [dir_id])
             .context("purge_dir_data: delete file_tracking failed")?;
         if deep {
-            tx.execute("DELETE FROM unsupported_ext_stats WHERE dir_id=?1", [dir_id])
-                .context("purge_dir_data: unsupported_ext_stats failed")?;
+            tx.execute(
+                "DELETE FROM unsupported_ext_stats WHERE dir_id=?1",
+                [dir_id],
+            )
+            .context("purge_dir_data: unsupported_ext_stats failed")?;
         }
         tx.commit().context("purge_dir_data: commit")?;
+
+        // Tantivy: one term delete for the whole directory (committed above).
+        // DB 已安全落地，Tantivy 侧失败不会导致数据丢失，启动完整性自愈会兜底。
+        if let Err(e) = self.delete_dir(dir_id) {
+            log::warn!(
+                "[INDEX] purge_dir_data: Tantivy delete_dir failed (will be healed on startup): {e}"
+            );
+        }
 
         // Content-keyed cleanup: only rows whose md5 no longer has any owner.
         // 这两步保持**尽力而为**（各自内部有自己的事务/幂等语义），失败只记日志。
@@ -1092,7 +1147,8 @@ impl IndexerService {
         }
 
         drop(conn);
-        self.commit().context("failed to commit after orphan sweep")?;
+        self.commit()
+            .context("failed to commit after orphan sweep")?;
         if !ids.is_empty() {
             log::info!("[INDEX] sweep: 清理了 {} 个已移除目录的残留数据", ids.len());
         }
@@ -1126,7 +1182,9 @@ impl IndexerService {
     /// file_tracking — those rows were already migrated to the parent.
     pub fn delete_dir(&self, dir_id: &str) -> Result<()> {
         let mut guard = self.lock_writer()?;
-        let w = guard.as_mut().ok_or_else(|| anyhow::anyhow!("writer poisoned"))?;
+        let w = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("writer poisoned"))?;
         Indexer::delete_by_dir(w, dir_id)
             .map_err(|e| anyhow::anyhow!("failed to delete dir documents: {e}"))?;
         Ok(())
@@ -1136,7 +1194,8 @@ impl IndexerService {
     pub fn commit(&self) -> Result<()> {
         let mut guard = self.lock_writer()?;
         if let Some(w) = guard.as_mut() {
-            Indexer::commit(w).map_err(|e| anyhow::anyhow!("failed to commit index writer: {e}"))?;
+            Indexer::commit(w)
+                .map_err(|e| anyhow::anyhow!("failed to commit index writer: {e}"))?;
         }
         Ok(())
     }
@@ -1238,9 +1297,10 @@ impl IndexerService {
     /// will lazily create a new writer. Used after rebuilding the index.
     pub fn reset_writer(&self) {
         if let Ok(mut guard) = self.writer.lock()
-            && let Some(mut w) = guard.take() {
-                let _ = Indexer::commit(&mut w);
-            }
+            && let Some(mut w) = guard.take()
+        {
+            let _ = Indexer::commit(&mut w);
+        }
     }
 }
 
@@ -1283,7 +1343,9 @@ fn is_plausible_text_fallback(text: &str, file_ext: &str) -> bool {
         &crate::extractor::quality::ExtractMeta::default(),
         file_ext,
     );
-    !quality.flags.contains(&crate::extractor::quality::QualityFlag::LowPrintable)
+    !quality
+        .flags
+        .contains(&crate::extractor::quality::QualityFlag::LowPrintable)
 }
 
 fn classify_error_str(msg: &str, _ext: &str) -> &'static str {
@@ -1315,9 +1377,10 @@ fn classify_error(err: &anyhow::Error, ext: &str) -> &'static str {
 impl Drop for IndexerService {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.writer.lock()
-            && let Some(w) = guard.as_mut() {
-                let _ = Indexer::commit(w);
-            }
+            && let Some(w) = guard.as_mut()
+        {
+            let _ = Indexer::commit(w);
+        }
     }
 }
 
@@ -1406,7 +1469,8 @@ mod tests {
         let svc = IndexerService::new(pool, im);
 
         let c = svc.db.get().unwrap();
-        let fid = crate::db::tracker::upsert_file(&c, "/tmp/test.txt", "d1", 1000, 42, None).unwrap();
+        let fid =
+            crate::db::tracker::upsert_file(&c, "/tmp/test.txt", "d1", 1000, 42, None).unwrap();
         (svc, fid, dir)
     }
 
@@ -1442,21 +1506,37 @@ mod tests {
 
         crate::db::tracker::update_indexed(&c, &fid, Some("oldhash")).unwrap();
         crate::db::tracker::upsert_embedding(&c, "oldhash", &[1.0, 2.0, 3.0], "test-fp").unwrap();
-        crate::db::tracker::upsert_chunk_embedding(&c, "oldhash", 0, &[1.0, 2.0], "test-fp").unwrap();
+        crate::db::tracker::upsert_chunk_embedding(&c, "oldhash", 0, &[1.0, 2.0], "test-fp")
+            .unwrap();
 
         IndexerService::clear_stale_embeddings(&c, &fid, "oldhash");
         let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM doc_embeddings WHERE md5='oldhash'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM doc_embeddings WHERE md5='oldhash'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1, "内容未变时不应清理向量");
 
         IndexerService::clear_stale_embeddings(&c, &fid, "newhash");
         let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM doc_embeddings WHERE md5='oldhash'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM doc_embeddings WHERE md5='oldhash'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(n, 0, "内容变更后应清理 doc 向量（否则永远按旧内容参与排序）");
+        assert_eq!(
+            n, 0,
+            "内容变更后应清理 doc 向量（否则永远按旧内容参与排序）"
+        );
         let m: i64 = c
-            .query_row("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='oldhash'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM chunk_embeddings WHERE md5='oldhash'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(m, 0, "内容变更后应清理旧 md5 的 chunk 向量");
     }
@@ -1466,7 +1546,11 @@ mod tests {
     #[test]
     fn test_batch_io_pool_clamps_and_bounds_cache() {
         let huge = batch_io_pool(10_000).unwrap();
-        assert_eq!(huge.current_num_threads(), MAX_BATCH_IO_THREADS, "上限必须生效");
+        assert_eq!(
+            huge.current_num_threads(),
+            MAX_BATCH_IO_THREADS,
+            "上限必须生效"
+        );
 
         let zero = batch_io_pool(0).unwrap();
         assert_eq!(zero.current_num_threads(), 1, "下限必须生效");
@@ -1480,7 +1564,11 @@ mod tests {
             panic!("pool cache should be initialised by the calls above");
         };
         let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(cache.len() <= POOL_CACHE_MAX, "池缓存必须有界，实际 {}", cache.len());
+        assert!(
+            cache.len() <= POOL_CACHE_MAX,
+            "池缓存必须有界，实际 {}",
+            cache.len()
+        );
     }
 
     #[test]
@@ -1541,7 +1629,9 @@ mod tests {
 
         // Verify DB tracking was updated.
         let c = svc.db.get().unwrap();
-        let rec = crate::db::tracker::get_file_by_id(&c, &fid).unwrap().unwrap();
+        let rec = crate::db::tracker::get_file_by_id(&c, &fid)
+            .unwrap()
+            .unwrap();
         assert_eq!(rec.indexed, 1);
 
         let _ = std::fs::remove_file(&path);
@@ -1560,16 +1650,23 @@ mod tests {
         svc.index_file(&fid, &path, "d1", None).unwrap();
         let c = svc.db.get().unwrap();
         let md5: String = c
-            .query_row("SELECT md5 FROM file_tracking WHERE id = ?1", [&fid], |r| r.get(0))
+            .query_row("SELECT md5 FROM file_tracking WHERE id = ?1", [&fid], |r| {
+                r.get(0)
+            })
             .unwrap();
-        c.execute("UPDATE content_index SET text_content = 'STALE' WHERE md5 = ?1", [&md5])
-            .unwrap();
+        c.execute(
+            "UPDATE content_index SET text_content = 'STALE' WHERE md5 = ?1",
+            [&md5],
+        )
+        .unwrap();
         drop(c);
 
         // 普通重索引：命中去重 → 仍是 STALE（证明缓存确实生效）
         svc.index_file(&fid, &path, "d1", None).unwrap();
         assert_eq!(
-            crate::db::tracker::get_content(&svc.db.get().unwrap(), &md5).unwrap().unwrap(),
+            crate::db::tracker::get_content(&svc.db.get().unwrap(), &md5)
+                .unwrap()
+                .unwrap(),
             "STALE",
             "普通 index_file 应命中去重"
         );
@@ -1577,7 +1674,9 @@ mod tests {
         // 强制重索引：跳过去重 → 正文被重新提取
         svc.index_file_forced(&fid, &path, "d1", None).unwrap();
         assert_eq!(
-            crate::db::tracker::get_content(&svc.db.get().unwrap(), &md5).unwrap().unwrap(),
+            crate::db::tracker::get_content(&svc.db.get().unwrap(), &md5)
+                .unwrap()
+                .unwrap(),
             content,
             "index_file_forced 必须真的重跑提取器"
         );
@@ -1628,7 +1727,9 @@ mod tests {
 
         // DB tracking should remain at indexed=0 (inserted but never updated).
         let c = svc.db.get().unwrap();
-        let rec = crate::db::tracker::get_file_by_id(&c, &fid).unwrap().unwrap();
+        let rec = crate::db::tracker::get_file_by_id(&c, &fid)
+            .unwrap()
+            .unwrap();
         assert_eq!(rec.indexed, 0, "should not be marked as indexed");
     }
 
@@ -1644,7 +1745,11 @@ mod tests {
 
         let shared_md5 = {
             let conn = svc.db.get().unwrap();
-            crate::db::tracker::get_file_by_id(&conn, &fid).unwrap().unwrap().md5.unwrap()
+            crate::db::tracker::get_file_by_id(&conn, &fid)
+                .unwrap()
+                .unwrap()
+                .md5
+                .unwrap()
         };
 
         {
@@ -1655,16 +1760,35 @@ mod tests {
             )
             .unwrap();
             // d2 里放一份**相同内容**（共享 md5），另在 d1 放一份独占内容。
-            let _fid_shared = crate::db::tracker::upsert_file(&conn, "/tmp2/dup.txt", "d2", 1000, 42, Some(&shared_md5)).unwrap();
-            let _fid_only = crate::db::tracker::upsert_file(&conn, "/tmp/only.txt", "d1", 1000, 42, Some("only1")).unwrap();
+            let _fid_shared = crate::db::tracker::upsert_file(
+                &conn,
+                "/tmp2/dup.txt",
+                "d2",
+                1000,
+                42,
+                Some(&shared_md5),
+            )
+            .unwrap();
+            let _fid_only = crate::db::tracker::upsert_file(
+                &conn,
+                "/tmp/only.txt",
+                "d1",
+                1000,
+                42,
+                Some("only1"),
+            )
+            .unwrap();
             // doc 向量按 **md5** 键（v12）：共享内容只写一份。
-            crate::db::tracker::upsert_embedding(&conn, &shared_md5, &[1.0, 2.0], "test-fp").unwrap();
+            crate::db::tracker::upsert_embedding(&conn, &shared_md5, &[1.0, 2.0], "test-fp")
+                .unwrap();
             crate::db::tracker::upsert_embedding(&conn, "only1", &[1.0, 2.0], "test-fp").unwrap();
             let md5s = [shared_md5.clone(), "only1".to_string()];
             for md5 in &md5s {
-                crate::db::tracker::upsert_chunk_embedding(&conn, md5, 0, &[1.0], "test-fp").unwrap();
+                crate::db::tracker::upsert_chunk_embedding(&conn, md5, 0, &[1.0], "test-fp")
+                    .unwrap();
             }
-            crate::db::tracker::store_content(&conn, &shared_md5, "shared body", false, None).unwrap();
+            crate::db::tracker::store_content(&conn, &shared_md5, "shared body", false, None)
+                .unwrap();
             crate::db::tracker::store_content(&conn, "only1", "only body", false, None).unwrap();
             conn.execute(
                 "INSERT INTO doc_summaries (file_id,summary,updated_at) VALUES (?1,'s',0)",
@@ -1682,16 +1806,62 @@ mod tests {
 
         let conn = svc.db.get().unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='d1'"), 0, "d1 的追踪行应清空");
-        assert_eq!(count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='d2'"), 1, "d2 不受影响");
-        assert_eq!(count("SELECT COUNT(*) FROM doc_embeddings WHERE md5='only1'"), 0, "d1 独占内容的 doc 向量应清空");
-        assert_eq!(count(&format!("SELECT COUNT(*) FROM doc_embeddings WHERE md5='{shared_md5}'")), 1, "共享内容的 doc 向量必须保留");
-        assert_eq!(count("SELECT COUNT(*) FROM doc_summaries"), 0, "摘要应按 file_id 清空");
-        assert_eq!(count("SELECT COUNT(*) FROM content_index WHERE md5='only1'"), 0, "独占内容应删除");
-        assert_eq!(count(&format!("SELECT COUNT(*) FROM content_index WHERE md5='{shared_md5}'")), 1, "共享内容必须保留");
-        assert_eq!(count("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='only1'"), 0, "独占内容的块向量应删除");
-        assert_eq!(count(&format!("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='{shared_md5}'")), 1, "共享内容的块向量必须保留");
-        assert_eq!(count("SELECT COUNT(*) FROM unsupported_ext_stats WHERE dir_id='d1'"), 0, "purge 应清扩展名统计");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='d1'"),
+            0,
+            "d1 的追踪行应清空"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='d2'"),
+            1,
+            "d2 不受影响"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM doc_embeddings WHERE md5='only1'"),
+            0,
+            "d1 独占内容的 doc 向量应清空"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM doc_embeddings WHERE md5='{shared_md5}'"
+            )),
+            1,
+            "共享内容的 doc 向量必须保留"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM doc_summaries"),
+            0,
+            "摘要应按 file_id 清空"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM content_index WHERE md5='only1'"),
+            0,
+            "独占内容应删除"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM content_index WHERE md5='{shared_md5}'"
+            )),
+            1,
+            "共享内容必须保留"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='only1'"),
+            0,
+            "独占内容的块向量应删除"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM chunk_embeddings WHERE md5='{shared_md5}'"
+            )),
+            1,
+            "共享内容的块向量必须保留"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM unsupported_ext_stats WHERE dir_id='d1'"),
+            0,
+            "purge 应清扩展名统计"
+        );
 
         // Tantivy：该目录的文档应不再可搜。
         svc.commit().unwrap();
@@ -1702,9 +1872,16 @@ mod tests {
         let content = schema.get_field("content").unwrap();
         let parser = tantivy::query::QueryParser::for_index(mgr.index(), vec![content]);
         let top = searcher
-            .search(&parser.parse_query("marker").unwrap(), &tantivy::collector::TopDocs::with_limit(10))
+            .search(
+                &parser.parse_query("marker").unwrap(),
+                &tantivy::collector::TopDocs::with_limit(10),
+            )
             .unwrap();
-        assert_eq!(top.len(), 0, "purge 后该目录文档不应再被搜到（否则是幽灵命中）");
+        assert_eq!(
+            top.len(),
+            0,
+            "purge 后该目录文档不应再被搜到（否则是幽灵命中）"
+        );
 
         let _ = std::fs::remove_file(&path);
     }
@@ -1725,8 +1902,10 @@ mod tests {
             )
             .unwrap();
             crate::db::tracker::upsert_embedding(&conn, "ghostmd5", &[1.0], "test-fp").unwrap();
-            crate::db::tracker::upsert_chunk_embedding(&conn, "ghostmd5", 0, &[1.0], "test-fp").unwrap();
-            crate::db::tracker::store_content(&conn, "ghostmd5", "ghost body", false, None).unwrap();
+            crate::db::tracker::upsert_chunk_embedding(&conn, "ghostmd5", 0, &[1.0], "test-fp")
+                .unwrap();
+            crate::db::tracker::store_content(&conn, "ghostmd5", "ghost body", false, None)
+                .unwrap();
             conn.execute(
                 "INSERT INTO doc_chunks (md5,chunk_index,start_char,end_char,text) VALUES ('ghostmd5',0,0,10,'ghost')",
                 [],
@@ -1742,14 +1921,42 @@ mod tests {
 
         let conn = svc.db.get().unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='gone-dir'"), 0, "孤儿行应删除");
-        assert_eq!(count("SELECT COUNT(*) FROM doc_embeddings WHERE md5='ghostmd5'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM doc_chunks WHERE md5='ghostmd5'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='ghostmd5'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM content_index WHERE md5='ghostmd5'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM file_tracking"), 1, "只剩仍在配置里的目录");
-        assert_eq!(count(&format!("SELECT COUNT(*) FROM file_tracking WHERE id='{fid}'")), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM content_index WHERE md5='keepmd5'"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM file_tracking WHERE dir_id='gone-dir'"),
+            0,
+            "孤儿行应删除"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM doc_embeddings WHERE md5='ghostmd5'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM doc_chunks WHERE md5='ghostmd5'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM chunk_embeddings WHERE md5='ghostmd5'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM content_index WHERE md5='ghostmd5'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM file_tracking"),
+            1,
+            "只剩仍在配置里的目录"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM file_tracking WHERE id='{fid}'"
+            )),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM content_index WHERE md5='keepmd5'"),
+            1
+        );
     }
 
     #[test]

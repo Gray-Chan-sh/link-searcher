@@ -1,12 +1,11 @@
 //! Prompt assembly for smart search and multi-turn conversation (RAG):
 //! retrieval, evidence selection, budget packing and clarify handling.
 
-use super::*;
 use super::rewrite::{parent_person_entities, person_pronoun_surface};
 use super::sufficiency::{
-    check_sufficiency, expand_neighbor_chunks, expansion_queries, missing_slots,
-    SufficiencySignals,
+    SufficiencySignals, check_sufficiency, expand_neighbor_chunks, expansion_queries, missing_slots,
 };
+use super::*;
 
 /// 查询向量（`cached_embed`）的等待上限：本地嵌入池可能被后台回填占满（bge-large
 /// 单次推理 85s 量级），绝不能把整轮聊天卡在"语义扫描中"。超时后各阶段自行退回
@@ -26,13 +25,18 @@ pub(super) struct PreparedSmart {
     pub(super) evidence: Vec<EvidenceItem>,
 }
 
-pub(super) fn prepare_smart_prompt(
-    state: &AppState,
-    query: &str,
-) -> Result<PreparedSmart, String> {
+pub(super) fn prepare_smart_prompt(state: &AppState, query: &str) -> Result<PreparedSmart, String> {
     let hits = bm25_relevant_hits(
-        &RetrievalCtx::from_state(state), &query.to_lowercase(), 3, crate::ai::embedding_enabled(),
-        None, None, None, None, None, None,
+        &RetrievalCtx::from_state(state),
+        &query.to_lowercase(),
+        3,
+        crate::ai::embedding_enabled(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     )?;
 
     let (context, source_ids, source_files, evidence) = {
@@ -44,9 +48,14 @@ pub(super) fn prepare_smart_prompt(
         // 批量取文件 + 内容，避免每 hit 一次 DB round trip（N+1）
         let ids: Vec<String> = hits.iter().map(|h| h.file_id.clone()).collect();
         let recs = crate::db::tracker::get_files_by_ids(&conn, &ids).unwrap_or_default();
-        let mut md5_to_text: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut md5_to_text: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         {
-            let md5s: Vec<String> = recs.iter().flatten().filter_map(|r| r.md5.clone()).collect();
+            let md5s: Vec<String> = recs
+                .iter()
+                .flatten()
+                .filter_map(|r| r.md5.clone())
+                .collect();
             let contents = crate::db::tracker::get_contents(&conn, &md5s).unwrap_or_default();
             for (m, c) in md5s.iter().zip(contents.iter()) {
                 if let Some(text) = c {
@@ -57,8 +66,12 @@ pub(super) fn prepare_smart_prompt(
         for (hit, rec) in hits.iter().zip(recs.iter()) {
             let Some(rec) = rec else { continue };
             let Some(md5) = &rec.md5 else { continue };
-            let Some(text) = md5_to_text.get(md5) else { continue };
-            if text.trim().is_empty() { continue; }
+            let Some(text) = md5_to_text.get(md5) else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
             docs.push(format!("【{}】\n{}", rec.path, truncate_text(text, 2000)));
             sids.push(hit.file_id.clone());
             sf.push(rec.path.clone());
@@ -174,8 +187,11 @@ pub(crate) const ANSWER_SYSTEM_PARTS: [&str; 2] = [
 
 fn answer_system_prompt(material_note: &str, context: &str, recall: &str) -> String {
     let mut s = String::with_capacity(
-        ANSWER_SYSTEM_PARTS[0].len() + material_note.len()
-            + ANSWER_SYSTEM_PARTS[1].len() + context.len() + recall.len(),
+        ANSWER_SYSTEM_PARTS[0].len()
+            + material_note.len()
+            + ANSWER_SYSTEM_PARTS[1].len()
+            + context.len()
+            + recall.len(),
     );
     s.push_str(ANSWER_SYSTEM_PARTS[0]);
     s.push_str(material_note);
@@ -246,13 +262,14 @@ pub fn resolve_mention_file_ids(
         }
         // LIKE fallback: limit 2 to detect ambiguity
         if let Ok(ids) = crate::db::tracker::search_file_ids_by_path_fragment(conn, path, 2)
-            && ids.len() == 1 {
-                // Exactly one LIKE match → adopt
-                if let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(conn, &ids[0]) {
-                    resolved.push((rec.id, rec.path));
-                    continue;
-                }
+            && ids.len() == 1
+        {
+            // Exactly one LIKE match → adopt
+            if let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(conn, &ids[0]) {
+                resolved.push((rec.id, rec.path));
+                continue;
             }
+        }
         missing.push(path.clone());
     }
     (resolved, missing)
@@ -276,8 +293,19 @@ pub(crate) async fn prepare_conversation_prompt(
     retry_prior_answer: Option<&str>,
 ) -> Result<PreparedConversation, String> {
     prepare_conversation_prompt_with_cancel(
-        state, messages, source_ids, scope, session_retrieval_scope, strict_docs,
-        full_recall, skip_llm_rewrite, app, session_id, clarify_reply, retry_prior_answer, None,
+        state,
+        messages,
+        source_ids,
+        scope,
+        session_retrieval_scope,
+        strict_docs,
+        full_recall,
+        skip_llm_rewrite,
+        app,
+        session_id,
+        clarify_reply,
+        retry_prior_answer,
+        None,
     )
     .await
 }
@@ -357,7 +385,11 @@ pub(super) fn check_context_gap(
     for attempt in 0..2u8 {
         // 第一次用正常超时；失败后再给一次机会（网关限流/瞬时断连很常见，
         // 一枚 429 就放弃自检等于这道保险形同虚设）。重试用更短超时，避免最坏 30s。
-        let budget = if attempt == 0 { GAP_CHECK_TIMEOUT_SECS } else { 6 };
+        let budget = if attempt == 0 {
+            GAP_CHECK_TIMEOUT_SECS
+        } else {
+            6
+        };
         if let Some(r) = crate::ai::chat_with_timeout(&system.to_string(), &user, budget) {
             raw = Some(r);
             break;
@@ -400,7 +432,10 @@ fn parse_gap_reply(raw: &str) -> Option<GapCheck> {
         .filter(|s| !s.is_empty())
         .take(3)
         .collect();
-    Some(GapCheck { answerable: reply.answerable, missing })
+    Some(GapCheck {
+        answerable: reply.answerable,
+        missing,
+    })
 }
 
 /// 补查查询串：缺失事实优先，实体做锚点；都没有就用原查询。
@@ -550,13 +585,22 @@ mod supplementary_merge_tests {
     /// 回归（2026-11-06）：补查命中里没有实体命中时，已有排序必须原封不动。
     #[test]
     fn supplementary_hits_never_displace_existing_order() {
-        let existing = vec![hit("a", "案件/WHQ/判决书.pdf"), hit("b", "案件/WHQ/上诉状.pdf")];
-        let new = vec![hit("x", "案件/未结案清单.txt"), hit("y", "其他案件/受理通知书.pdf")];
+        let existing = vec![
+            hit("a", "案件/WHQ/判决书.pdf"),
+            hit("b", "案件/WHQ/上诉状.pdf"),
+        ];
+        let new = vec![
+            hit("x", "案件/未结案清单.txt"),
+            hit("y", "其他案件/受理通知书.pdf"),
+        ];
         let (promoted, merged) =
             merge_supplementary_hits(existing, new, &["王会芹".to_string()], 10);
         assert_eq!(promoted, 0);
         assert_eq!(
-            merged.iter().map(|h| h.file_id.as_str()).collect::<Vec<_>>(),
+            merged
+                .iter()
+                .map(|h| h.file_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b", "x", "y"]
         );
     }
@@ -572,7 +616,10 @@ mod supplementary_merge_tests {
             merge_supplementary_hits(existing, new, &["王会芹".to_string()], 10);
         assert_eq!(promoted, 10);
         assert_eq!(merged.len(), 16);
-        assert_eq!(merged[10].file_id, "a", "已有结果必须排在前置命中之后、其余补查之前");
+        assert_eq!(
+            merged[10].file_id, "a",
+            "已有结果必须排在前置命中之后、其余补查之前"
+        );
     }
 
     /// 模型没给实体时，任何补查命中都不允许前置。
@@ -614,13 +661,16 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
     let ctx = RetrievalCtx::from_state(state);
     let emit_progress = |phase: &str, message: &str, current: usize, total: usize| {
         if let Some(a) = app {
-            let _ = a.emit("ai-progress", AiProgress {
-                session_id: session_id.to_string(),
-                phase: phase.to_string(),
-                message: message.to_string(),
-                current,
-                total,
-            });
+            let _ = a.emit(
+                "ai-progress",
+                AiProgress {
+                    session_id: session_id.to_string(),
+                    phase: phase.to_string(),
+                    message: message.to_string(),
+                    current,
+                    total,
+                },
+            );
         }
     };
     let last_q = question_from_messages(messages);
@@ -630,13 +680,22 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
     let last_q = match clarify_reply {
         Some(r) if !r.base_question.trim().is_empty() => {
             let base = r.base_question.trim();
-            let anchors: Vec<&str> =
-                r.bindings.iter().map(|b| b.value.trim()).filter(|v| !v.is_empty()).collect();
-            if anchors.is_empty() { base.to_string() } else { format!("{base} {}", anchors.join(" ")) }
+            let anchors: Vec<&str> = r
+                .bindings
+                .iter()
+                .map(|b| b.value.trim())
+                .filter(|v| !v.is_empty())
+                .collect();
+            if anchors.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base} {}", anchors.join(" "))
+            }
         }
         _ => last_q,
     };
-    log::info!("[AI] ▶ prepare q=\"{}\" scope={} files strict={}",
+    log::info!(
+        "[AI] ▶ prepare q=\"{}\" scope={} files strict={}",
         truncate_text(&last_q, 40),
         session_retrieval_scope.len(),
         strict_docs,
@@ -660,11 +719,14 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
                 );
             }
         }
-        events.push(("capability".into(), serde_json::json!({
-            "llm": { "ok": health.llm.ok, "detail": health.llm.detail },
-            "embedding": { "ok": health.embedding.ok, "detail": health.embedding.detail },
-            "rerank": { "ok": health.rerank.ok, "detail": health.rerank.detail },
-        })));
+        events.push((
+            "capability".into(),
+            serde_json::json!({
+                "llm": { "ok": health.llm.ok, "detail": health.llm.detail },
+                "embedding": { "ok": health.embedding.ok, "detail": health.embedding.detail },
+                "rerank": { "ok": health.rerank.ok, "detail": health.rerank.detail },
+            }),
+        ));
     }
     emit_progress("query_rewrite", "查询改写中...", 0, 0);
     // 上一条 user 消息（父问句）：只用于把代词绑定给 clarify 引擎。
@@ -687,8 +749,15 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
     };
     if is_retry {
         match &retry_q {
-            Some(q) => log::info!("[AI]   retry 扩查：\"{}\" → \"{}\"", truncate_text(&last_q, 30), truncate_text(q, 40)),
-            None => log::info!("[AI]   retry 扩查未产出（用原问句检索）：\"{}\"", truncate_text(&last_q, 30)),
+            Some(q) => log::info!(
+                "[AI]   retry 扩查：\"{}\" → \"{}\"",
+                truncate_text(&last_q, 30),
+                truncate_text(q, 40)
+            ),
+            None => log::info!(
+                "[AI]   retry 扩查未产出（用原问句检索）：\"{}\"",
+                truncate_text(&last_q, 30)
+            ),
         }
     }
     // 代词绑定只用于**给 clarify 引擎提供绑定**（避免回答前多一句"指代不明确"提示），
@@ -732,13 +801,15 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
                 // 注入名额被它占掉 9 个。模型给的 anchor（该去谁的材料里找）+ needs
                 // （还缺什么）把检索收窄到"真正缺的那点事实"；anchor 为空则不动。
                 let mut q_for_search = ok.query.clone();
-                if let Some((focused, anchor_kws)) = super::rewrite::refocus_query(
-                    basis, &q_for_search, &llm_needs, &llm_anchor)
+                if let Some((focused, anchor_kws)) =
+                    super::rewrite::refocus_query(basis, &q_for_search, &llm_needs, &llm_anchor)
                 {
                     log::info!(
                         "[AI]   refocus(both): \"{}\" → \"{}\" (anchor={:?}, needs={:?})",
-                        truncate_text(&q_for_search, 40), truncate_text(&focused, 40),
-                        llm_anchor, llm_needs
+                        truncate_text(&q_for_search, 40),
+                        truncate_text(&focused, 40),
+                        llm_anchor,
+                        llm_needs
                     );
                     q_for_search = focused;
                     llm_entities = anchor_kws;
@@ -788,22 +859,33 @@ pub(crate) async fn prepare_conversation_prompt_with_cancel(
     };
     let rewritten = search_q != last_q.trim();
     let search_terms = query_terms(&search_q);
-    log::info!("[AI]   rewrite: \"{}\" → \"{}\" (rewritten={}, method={}, basis={:?}, entities={:?})", truncate_text(&last_q, 30), truncate_text(&search_q, 30), rewritten, rewrite_method, basis, llm_entities);
-    events.push(("query_rewrite".into(), serde_json::json!({
-        "original": last_q,
-        "rewritten": search_q,
-        "was_rewritten": rewritten,
-        "rewrite_method": if rewritten { rewrite_method } else { "none" },
-        "basis": format!("{basis:?}").to_lowercase(),
-        "retry": is_retry,
-        // both 聚焦：needs=还缺什么，anchor=该去谁的材料里找；refocused=true 表示
-        // 检索词与 BM25 实体已被收窄（旧对象不再重查）。
-        "needs": llm_needs,
-        "anchor": llm_anchor,
-        "refocused": refocused,
-        // 为什么没走 LLM 改写：以前这里静默成 method=rule，网关断连与守卫弃用看起来一样。
-        "fallback_reason": rewrite_fallback,
-    })));
+    log::info!(
+        "[AI]   rewrite: \"{}\" → \"{}\" (rewritten={}, method={}, basis={:?}, entities={:?})",
+        truncate_text(&last_q, 30),
+        truncate_text(&search_q, 30),
+        rewritten,
+        rewrite_method,
+        basis,
+        llm_entities
+    );
+    events.push((
+        "query_rewrite".into(),
+        serde_json::json!({
+            "original": last_q,
+            "rewritten": search_q,
+            "was_rewritten": rewritten,
+            "rewrite_method": if rewritten { rewrite_method } else { "none" },
+            "basis": format!("{basis:?}").to_lowercase(),
+            "retry": is_retry,
+            // both 聚焦：needs=还缺什么，anchor=该去谁的材料里找；refocused=true 表示
+            // 检索词与 BM25 实体已被收窄（旧对象不再重查）。
+            "needs": llm_needs,
+            "anchor": llm_anchor,
+            "refocused": refocused,
+            // 为什么没走 LLM 改写：以前这里静默成 method=rule，网关断连与守卫弃用看起来一样。
+            "fallback_reason": rewrite_fallback,
+        }),
+    ));
 
     // ── 检索 + 组装：同步重活，整体挪出 async worker ─────────────────────
     // 复用 `ai.rs` 里 LLM 调用同款的 `spawn_blocking` 范式。此前这段直接
@@ -841,45 +923,75 @@ fn assemble_conversation_prompt(
     job: AssembleJob,
 ) -> Result<PreparedConversation, String> {
     let AssembleJob {
-        messages, source_ids, scope, session_retrieval_scope, strict_docs, full_recall,
-        session_id, clarify_reply, last_q, search_q, entities: llm_entities, basis,
-        search_terms, rewritten, context_dependent, pronoun_binding, mut events,
-        mut material_order, app, cancel,
+        messages,
+        source_ids,
+        scope,
+        session_retrieval_scope,
+        strict_docs,
+        full_recall,
+        session_id,
+        clarify_reply,
+        last_q,
+        search_q,
+        entities: llm_entities,
+        basis,
+        search_terms,
+        rewritten,
+        context_dependent,
+        pronoun_binding,
+        mut events,
+        mut material_order,
+        app,
+        cancel,
     } = job;
     let emit_progress = |phase: &str, message: &str, current: usize, total: usize| {
         if let Some(a) = &app {
-            let _ = a.emit("ai-progress", AiProgress {
-                session_id: session_id.clone(),
-                phase: phase.to_string(),
-                message: message.to_string(),
-                current,
-                total,
-            });
+            let _ = a.emit(
+                "ai-progress",
+                AiProgress {
+                    session_id: session_id.clone(),
+                    phase: phase.to_string(),
+                    message: message.to_string(),
+                    current,
+                    total,
+                },
+            );
         }
     };
     macro_rules! check_cancel {
         () => {
-            if cancel.as_deref().is_some_and(crate::ai::CancelToken::is_cancelled) {
+            if cancel
+                .as_deref()
+                .is_some_and(crate::ai::CancelToken::is_cancelled)
+            {
                 return Err("请求已取消".into());
             }
         };
     }
 
-    // 从 scope 提取检索过滤参数
+    // 从 scope / mention_dirs 提取检索过滤参数，并与 dir_roots 一并查询。
+    // 原本这里分三次取连接，现在合并到一次连接内，减少连接池抖动。
     let mut dir_ids: Vec<String> = Vec::new();
     let mut path_prefixes: Vec<String> = Vec::new();
     let mut scope_file_resolved: Vec<(String, String)> = Vec::new();
-    {
+    let dir_roots: Vec<(String, String)> = {
         let conn = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
+        let dirs = crate::db::dir_config::list_dirs(&conn).map_err(|e| format!("db error: {e}"))?;
+        let roots: Vec<(String, String)> = dirs.into_iter().map(|d| (d.id, d.path)).collect();
+
         for dir_path in &session_retrieval_scope {
             let p = dir_path.trim().trim_end_matches('/');
-            if p.is_empty() { continue; }
+            if p.is_empty() {
+                continue;
+            }
             // 先试监控根精确匹配（绝对路径或别名）
-            if let Ok(mut stmt) = conn.prepare("SELECT id FROM dir_config WHERE path = ?1 OR alias = ?1")
-                && let Ok(r) = stmt.query_row(rusqlite::params![p], |row| row.get::<_, String>(0)) {
-                    dir_ids.push(r);
-                    continue;
-                }
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT id FROM dir_config WHERE path = ?1 OR alias = ?1")
+                && let Ok(r) = stmt.query_row(rusqlite::params![p], |row| row.get::<_, String>(0))
+            {
+                dir_ids.push(r);
+                continue;
+            }
             // 试文件路径精确匹配 → file_id（可靠的 TermQuery，不依赖 RegexQuery）
             if let Ok(Some(rec)) = crate::db::tracker::get_file_by_path(&conn, p) {
                 scope_file_resolved.push((rec.id, rec.path));
@@ -888,18 +1000,20 @@ fn assemble_conversation_prompt(
             // LIKE 回退：路径片段匹配
             if let Ok(ids) = crate::db::tracker::search_file_ids_by_path_fragment(&conn, p, 2)
                 && ids.len() == 1
-                    && let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(&conn, &ids[0])
-                    && crate::scanner::helpers::path_has_prefix(&rec.path, p) {
-                        scope_file_resolved.push((rec.id, rec.path));
-                        continue;
-                    }
+                && let Ok(Some(rec)) = crate::db::tracker::get_file_by_id(&conn, &ids[0])
+                && crate::scanner::helpers::path_has_prefix(&rec.path, p)
+            {
+                scope_file_resolved.push((rec.id, rec.path));
+                continue;
+            }
             // 文件扩展名检测：如果是文件路径（有扩展名），尝试精确匹配
             if let Some(ext) = std::path::Path::new(p).extension()
                 && !ext.to_string_lossy().is_empty()
-                    && let Ok(Some(rec)) = crate::db::tracker::get_file_by_path(&conn, p) {
-                        scope_file_resolved.push((rec.id, rec.path));
-                        continue;
-                    }
+                && let Ok(Some(rec)) = crate::db::tracker::get_file_by_path(&conn, p)
+            {
+                scope_file_resolved.push((rec.id, rec.path));
+                continue;
+            }
             // 否则按相对路径前缀过滤（子目录/文件夹）。scope 是文件树里的
             // 真实目录，直接锚定原始路径前缀过滤；不做任何模糊/片段解析——
             // 字符级模糊会把仅含相同字符子序列的范围外目录（如真实库中并存的
@@ -912,27 +1026,20 @@ fn assemble_conversation_prompt(
                 path_prefixes.push(p.to_string());
             }
         }
-        drop(conn);
-    }
-    // 解析 @目录：绝对监控根 → dir_ids；相对路径子目录 → path_prefixes
-    let dir_roots: Vec<(String, String)> = {
-        let conn = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
-        let dirs = crate::db::dir_config::list_dirs(&conn).map_err(|e| format!("db error: {e}"))?;
-        dirs.into_iter().map(|d| (d.id, d.path)).collect()
-    };
-    {
-        let conn = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
+
         for dir_path in &scope.mention_dirs {
             let p = dir_path.trim_end_matches('/');
             if p.is_empty() {
                 continue;
             }
             // 先试监控根精确匹配（绝对路径或别名）
-            if let Ok(mut stmt) = conn.prepare("SELECT id FROM dir_config WHERE path = ?1 OR alias = ?1")
-                && let Ok(r) = stmt.query_row(rusqlite::params![p], |row| row.get::<_, String>(0)) {
-                    dir_ids.push(r);
-                    continue;
-                }
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT id FROM dir_config WHERE path = ?1 OR alias = ?1")
+                && let Ok(r) = stmt.query_row(rusqlite::params![p], |row| row.get::<_, String>(0))
+            {
+                dir_ids.push(r);
+                continue;
+            }
             // 否则按相对路径前缀过滤（子目录/文件夹）：直接锚定原始路径前缀
             if std::path::Path::new(p).extension().is_some() {
                 log::warn!("[AI] mention 目录未识别且带扩展名，忽略：{p}");
@@ -941,7 +1048,8 @@ fn assemble_conversation_prompt(
             }
         }
         drop(conn);
-    }
+        roots
+    };
     // 并集合并：父目录吞噬其下的子前缀，消除 AND 交叉（A∪A/B=A）
     let dir_roots_ref: Vec<(String, String)> = dir_roots;
     {
@@ -956,21 +1064,50 @@ fn assemble_conversation_prompt(
     let mut date_to: Option<i64> = None;
     for c in &scope.conditions {
         match c.kind.as_str() {
-            "ext" => ext_filter = Some(c.value.split(',').map(|s| s.trim().to_lowercase()).collect()),
+            "ext" => {
+                ext_filter = Some(
+                    c.value
+                        .split(',')
+                        .map(|s| s.trim().to_lowercase())
+                        .collect(),
+                )
+            }
             "date" => {
                 let parts: Vec<&str> = c.value.splitn(2, '~').collect();
                 if parts.len() == 2 {
-                    let _ = chrono::NaiveDate::parse_from_str(parts[0], "%Y-%m-%d").ok()
-                        .map(|d| date_from = Some(d.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc().timestamp_micros()).unwrap_or(0)));
-                    let _ = chrono::NaiveDate::parse_from_str(parts[1], "%Y-%m-%d").ok()
-                        .map(|d| date_to = Some(d.and_hms_opt(23, 59, 59).map(|dt| dt.and_utc().timestamp_micros()).unwrap_or(0)));
+                    let _ = chrono::NaiveDate::parse_from_str(parts[0], "%Y-%m-%d")
+                        .ok()
+                        .map(|d| {
+                            date_from = Some(
+                                d.and_hms_opt(0, 0, 0)
+                                    .map(|dt| dt.and_utc().timestamp_micros())
+                                    .unwrap_or(0),
+                            )
+                        });
+                    let _ = chrono::NaiveDate::parse_from_str(parts[1], "%Y-%m-%d")
+                        .ok()
+                        .map(|d| {
+                            date_to = Some(
+                                d.and_hms_opt(23, 59, 59)
+                                    .map(|dt| dt.and_utc().timestamp_micros())
+                                    .unwrap_or(0),
+                            )
+                        });
                 }
             }
             _ => {}
         }
     }
-    let dir_ids_opt = if dir_ids.is_empty() { None } else { Some(dir_ids) };
-    let path_prefixes_opt = if path_prefixes.is_empty() { None } else { Some(path_prefixes) };
+    let dir_ids_opt = if dir_ids.is_empty() {
+        None
+    } else {
+        Some(dir_ids)
+    };
+    let path_prefixes_opt = if path_prefixes.is_empty() {
+        None
+    } else {
+        Some(path_prefixes)
+    };
 
     // 解析 @mention 文件路径 → file_ids，传给搜索限定范围
     let (mut mention_resolved, missing_mentions) = {
@@ -981,14 +1118,19 @@ fn assemble_conversation_prompt(
     };
     // retrieval_scope 中的文件也作为直接注入（与 @mention 统一行为），
     // 不再只做 BM25 过滤——用户引用的文件应每轮都注入 LLM prompt。
-    let mut seen_mention: std::collections::HashSet<String> = mention_resolved.iter().map(|(id, _)| id.clone()).collect();
+    let mut seen_mention: std::collections::HashSet<String> =
+        mention_resolved.iter().map(|(id, _)| id.clone()).collect();
     for (fid, path) in &scope_file_resolved {
         if seen_mention.insert(fid.clone()) {
             mention_resolved.push((fid.clone(), path.clone()));
         }
     }
     let all_file_ids: Vec<String> = mention_resolved.iter().map(|(id, _)| id.clone()).collect();
-    let mention_file_ids: Option<Vec<String>> = if all_file_ids.is_empty() { None } else { Some(all_file_ids) };
+    let mention_file_ids: Option<Vec<String>> = if all_file_ids.is_empty() {
+        None
+    } else {
+        Some(all_file_ids)
+    };
 
     log::info!(
         "[AI]   scope: dirs={} prefixes={} files={} scope_files={} ext={:?} date={:?}~{:?}",
@@ -1000,14 +1142,17 @@ fn assemble_conversation_prompt(
         date_from,
         date_to,
     );
-    events.push(("scope_resolved".into(), serde_json::json!({
-        "dir_ids_count": dir_ids_opt.as_ref().map_or(0, |v| v.len()),
-        "path_prefixes": path_prefixes_opt.clone().unwrap_or_default(),
-        "mention_files_count": mention_file_ids.as_ref().map_or(0, |v| v.len()),
-        "ext_filter": ext_filter,
-        "date_from": date_from,
-        "date_to": date_to,
-    })));
+    events.push((
+        "scope_resolved".into(),
+        serde_json::json!({
+            "dir_ids_count": dir_ids_opt.as_ref().map_or(0, |v| v.len()),
+            "path_prefixes": path_prefixes_opt.clone().unwrap_or_default(),
+            "mention_files_count": mention_file_ids.as_ref().map_or(0, |v| v.len()),
+            "ext_filter": ext_filter,
+            "date_from": date_from,
+            "date_to": date_to,
+        }),
+    ));
 
     // 动态依据：BM25 全量扫描 + 向量全量扫描 + SQL 路径匹配，三路合并去重。
     let mut all_hits: Vec<ScoredHit> = Vec::new();
@@ -1023,25 +1168,41 @@ fn assemble_conversation_prompt(
     }
     // 评测用开关：允许环境变量覆盖检索参数，便于免重建做参数扫描（A/B）。
     let env_f32 = |key: &str, default: f32| -> f32 {
-        std::env::var(key).ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(default)
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(default)
     };
     let env_usize = |key: &str, default: usize| -> usize {
-        std::env::var(key).ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(default)
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(default)
     };
     let vector_threshold = env_f32("LINK_SEARCHER_VECTOR_THRESHOLD", VECTOR_THRESHOLD);
-    let chunk_threshold = env_f32("LINK_SEARCHER_CHUNK_VECTOR_THRESHOLD", CHUNK_VECTOR_THRESHOLD);
+    let chunk_threshold = env_f32(
+        "LINK_SEARCHER_CHUNK_VECTOR_THRESHOLD",
+        CHUNK_VECTOR_THRESHOLD,
+    );
     let chunk_top_k = env_usize("LINK_SEARCHER_CHUNK_TOP_K", CHUNK_VECTOR_TOP_K);
     let chunk_rrf_weight = env_f32("LINK_SEARCHER_RRF_CHUNK_WEIGHT", 1.0) as f64;
     let bm25_rrf_weight = env_f32("LINK_SEARCHER_RRF_BM25_WEIGHT", 1.0) as f64;
     // 阈值之外保底放行的弱候选条数 / 权重（见 VECTOR_RELEASE_TOP_K）。
     let vector_release_k = env_usize("LINK_SEARCHER_VECTOR_RELEASE_K", VECTOR_RELEASE_TOP_K);
-    let chunk_vector_release_k = env_usize("LINK_SEARCHER_CHUNK_VECTOR_RELEASE_K", CHUNK_VECTOR_RELEASE_K);
-    let weak_vector_weight =
-        env_f32("LINK_SEARCHER_RRF_WEAK_VECTOR_WEIGHT", WEAK_VECTOR_RRF_WEIGHT as f32) as f64;
+    let chunk_vector_release_k = env_usize(
+        "LINK_SEARCHER_CHUNK_VECTOR_RELEASE_K",
+        CHUNK_VECTOR_RELEASE_K,
+    );
+    let weak_vector_weight = env_f32(
+        "LINK_SEARCHER_RRF_WEAK_VECTOR_WEIGHT",
+        WEAK_VECTOR_RRF_WEIGHT as f32,
+    ) as f64;
     // 字符集兜底触发线（0 = 关闭）。
     let char_fallback_max = env_usize("LINK_SEARCHER_CHAR_FALLBACK_MAX", CHAR_FALLBACK_BM25_MAX);
-    let char_fallback_weight =
-        env_f32("LINK_SEARCHER_RRF_CHAR_WEIGHT", CHAR_FALLBACK_RRF_WEIGHT as f32) as f64;
+    let char_fallback_weight = env_f32(
+        "LINK_SEARCHER_RRF_CHAR_WEIGHT",
+        CHAR_FALLBACK_RRF_WEIGHT as f32,
+    ) as f64;
     // BM25 头部"精英加成"：BM25 排名越靠前，字面相关性的精度越高；中后段
     // 则是任关键词命中的长尾（噪声）。实测全局提高 BM25 权重会同时抬高
     // rank 100~500 的长尾，灌满融合前 30（总分 80%→68%）；而只抬高前 K 名
@@ -1062,7 +1223,10 @@ fn assemble_conversation_prompt(
         .map(|v| !v.eq_ignore_ascii_case("mix"))
         .unwrap_or(true);
     let mut rrf_acc: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-    let trace_ids_v = trace_target_ids(&ctx, &std::env::var("LINK_SEARCHER_TRACE_TARGET").unwrap_or_default());
+    let trace_ids_v = trace_target_ids(
+        &ctx,
+        &std::env::var("LINK_SEARCHER_TRACE_TARGET").unwrap_or_default(),
+    );
     // 检索关键词 = **模型判定的专名实体**（2026-11-06 起）。
     //
     // 这里不再用 jieba + 停用词表二次加工：此前 LLM 写出「王会芹 案件 始末」，
@@ -1075,20 +1239,26 @@ fn assemble_conversation_prompt(
         .unwrap_or(false);
     if vocab_rewrite_enabled
         && let Ok(c) = ctx.db.get()
-            && let Some(llm_kws) = crate::ai::vocabulary_rewrite(&search_q, &c) {
-                for k in llm_kws {
-                    if !final_kws.contains(&k) {
-                        final_kws.push(k);
-                    }
-                }
-                log::info!("[AI]   vocab_rewrite merged kws: {:?}", final_kws);
+        && let Some(llm_kws) = crate::ai::vocabulary_rewrite(&search_q, &c)
+    {
+        for k in llm_kws {
+            if !final_kws.contains(&k) {
+                final_kws.push(k);
             }
+        }
+        log::info!("[AI]   vocab_rewrite merged kws: {:?}", final_kws);
+    }
     let bm25_query = if final_kws.is_empty() {
         search_q.clone()
     } else {
         final_kws.join(" OR ")
     };
-    log::info!("[AI]   final_kws={:?} (entities={:?}) bm25_query=\"{}\"", final_kws, entity_kws, truncate_text(&bm25_query, 60));
+    log::info!(
+        "[AI]   final_kws={:?} (entities={:?}) bm25_query=\"{}\"",
+        final_kws,
+        entity_kws,
+        truncate_text(&bm25_query, 60)
+    );
     // 纯追问（basis=history）：模型判定"只靠前几轮的信息就能答"，
     // 跳过整条检索（BM25/向量/chunk/路径/渐进补查/重排），把上文升格为材料。
     // 2026-11-06 实测：4 轮会话里 t2/t3 都是纯追问，却各跑了 1171/1256 份候选，
@@ -1108,13 +1278,24 @@ fn assemble_conversation_prompt(
             crate::db::tracker::count_active_files(&c).map_err(|e| e.to_string())?
         };
         let bm25_outcome = super::retrieval::bm25_relevant_hits_with_total(
-            &ctx, &bm25_query, (total_files as usize).max(500), inner_semantic_fuse,
-            dir_ids_opt.clone(), ext_filter.clone(), date_from, date_to, None, mention_file_ids.clone(),
+            &ctx,
+            &bm25_query,
+            (total_files as usize).max(500),
+            inner_semantic_fuse,
+            dir_ids_opt.clone(),
+            ext_filter.clone(),
+            date_from,
+            date_to,
+            None,
+            mention_file_ids.clone(),
         )
         .unwrap_or_else(|e| {
             // 通道失败必须留痕：以前 `unwrap_or_default()` 会让"检索炸了"看起来像"没命中"。
             log::warn!("[AI]   bm25 channel failed: {e}");
-            super::retrieval::Bm25Outcome { hits: Vec::new(), matched_total: 0 }
+            super::retrieval::Bm25Outcome {
+                hits: Vec::new(),
+                matched_total: 0,
+            }
         });
         let bm25_matched_total = bm25_outcome.matched_total;
         let bm25_hits = bm25_outcome.hits;
@@ -1133,22 +1314,33 @@ fn assemble_conversation_prompt(
         {
             log::warn!(
                 "[AI]   retrieval anomaly: bm25 returned {} of matched_total={} (q=\"{}\")",
-                bm25_count, bm25_matched_total, truncate_text(&search_q, 40)
+                bm25_count,
+                bm25_matched_total,
+                truncate_text(&search_q, 40)
             );
-            events.push(("retrieval_anomaly".into(), serde_json::json!({
-                "channel": "bm25",
-                "returned": bm25_count,
-                "matched_total": bm25_matched_total,
-                "search_query": search_q,
-            })));
+            events.push((
+                "retrieval_anomaly".into(),
+                serde_json::json!({
+                    "channel": "bm25",
+                    "returned": bm25_count,
+                    "matched_total": bm25_matched_total,
+                    "search_query": search_q,
+                }),
+            ));
         }
-        trace_rank("1. BM25 通道原始输出", bm25_hits.iter().map(|h| h.file_id.as_str()), &trace_ids_v);
+        trace_rank(
+            "1. BM25 通道原始输出",
+            bm25_hits.iter().map(|h| h.file_id.as_str()),
+            &trace_ids_v,
+        );
         // 精英加成按"纯 BM25 名次"（bm25_score 降序）判定，而非通道内迭代名次：
         // 内层 semantic_fuse 会按分数混合重排该通道，若按重排名次加成，"字面强
         // 但语义中等"的文档在通道内已被压到几十名开外，外层再无从救起。
         let mut pure_order: Vec<usize> = (0..bm25_hits.len()).collect();
         pure_order.sort_by(|&a, &b| {
-            bm25_hits[b].bm25_score.unwrap_or(0.0)
+            bm25_hits[b]
+                .bm25_score
+                .unwrap_or(0.0)
                 .partial_cmp(&bm25_hits[a].bm25_score.unwrap_or(0.0))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
@@ -1163,11 +1355,23 @@ fn assemble_conversation_prompt(
                 bm25_rrf_weight
             };
             rrf_add(&mut rrf_acc, &hit.file_id, rank, channel_w);
-            if all_seen.insert(hit.file_id.clone()) { all_hits.push(hit); }
+            if all_seen.insert(hit.file_id.clone()) {
+                all_hits.push(hit);
+            }
         }
-        trace_rank("2. 仅 BM25 入池", all_hits.iter().map(|h| h.file_id.as_str()), &trace_ids_v);
-        emit_progress("bm25", &format!("BM25 完成，命中 {} 份", bm25_count), bm25_count, bm25_count);
-        let has_locked_scope = mention_file_ids.is_some() && mention_file_ids.as_ref().is_some_and(|ids| !ids.is_empty());
+        trace_rank(
+            "2. 仅 BM25 入池",
+            all_hits.iter().map(|h| h.file_id.as_str()),
+            &trace_ids_v,
+        );
+        emit_progress(
+            "bm25",
+            &format!("BM25 完成，命中 {} 份", bm25_count),
+            bm25_count,
+            bm25_count,
+        );
+        let has_locked_scope = mention_file_ids.is_some()
+            && mention_file_ids.as_ref().is_some_and(|ids| !ids.is_empty());
         if crate::ai::embedding_enabled() && crate::ai::embedding_reachable() && !has_locked_scope {
             emit_progress("vector", "语义扫描中...", 0, 0);
             log::info!("[AI]   about to call vector_full_scan");
@@ -1175,7 +1379,11 @@ fn assemble_conversation_prompt(
             // 语义查询用**改写后的完整问句**：把问句压成实体词会让查询向量
             // 退化成几个孤立汉字（"深蓝公司"→"深蓝"），余弦普遍低于阈值，
             // 语义通道等于被关掉。实体词本就在 search_q 内，无需再拼。
-            let vec_query = if search_q.trim().is_empty() { final_kws.join(" ") } else { search_q.clone() };
+            let vec_query = if search_q.trim().is_empty() {
+                final_kws.join(" ")
+            } else {
+                search_q.clone()
+            };
             // 只嵌入一次，文件级与 chunk 级两个向量通道共享同一查询向量
             // （debug 下 bge-large 单次推理 85s，重复嵌入翻倍浪费）。
             // cached_embed：同一/近似查询追问直接命中，跳过本地 BGE 推理。
@@ -1184,7 +1392,11 @@ fn assemble_conversation_prompt(
             let t_embed = std::time::Instant::now();
             let query_emb =
                 crate::ai::cached_embed_with_timeout(&vec_query, QUERY_EMBED_TIMEOUT_SECS);
-            log::info!("[AI]   query embed timing: {}ms (hit={})", t_embed.elapsed().as_millis(), query_emb.is_some());
+            log::info!(
+                "[AI]   query embed timing: {}ms (hit={})",
+                t_embed.elapsed().as_millis(),
+                query_emb.is_some()
+            );
             if query_emb.is_none() {
                 log::warn!(
                     "[AI]   query embedding timed out (>{QUERY_EMBED_TIMEOUT_SECS}s); skipping vector channels, falling back to BM25"
@@ -1192,7 +1404,12 @@ fn assemble_conversation_prompt(
                 emit_progress("vector", "语义嵌入超时，已回退 BM25", 0, 0);
             }
             if let Some(qe) = &query_emb {
-                if let Ok(vec_hits) = crate::ai::vector_scan_with_query_emb(&c, qe, vector_threshold, vector_release_k) {
+                if let Ok(vec_hits) = crate::ai::vector_scan_with_query_emb(
+                    &c,
+                    qe,
+                    vector_threshold,
+                    vector_release_k,
+                ) {
                     log::info!("[AI]   vector_full_scan returned {} hits", vec_hits.len());
                     vector_returned = vec_hits.len();
                     for (rank, (fid, sim)) in vec_hits.into_iter().enumerate() {
@@ -1202,15 +1419,27 @@ fn assemble_conversation_prompt(
                         if strong {
                             strong_vector_hits += 1;
                         }
-                        rrf_add(&mut rrf_acc, &fid, rank, if strong { 1.0 } else { weak_vector_weight });
+                        rrf_add(
+                            &mut rrf_acc,
+                            &fid,
+                            rank,
+                            if strong { 1.0 } else { weak_vector_weight },
+                        );
                         if all_seen.insert(fid.clone()) {
                             all_hits.push(ScoredHit {
-                                file_id: fid, path: String::new(), bm25_score: None,
-                                semantic_score: Some(sim as f64), rrf_score: None, from_history: false,
-                                from_chunk: false, hit_chunks: Vec::new(),
+                                file_id: fid,
+                                path: String::new(),
+                                bm25_score: None,
+                                semantic_score: Some(sim as f64),
+                                rrf_score: None,
+                                from_history: false,
+                                from_chunk: false,
+                                hit_chunks: Vec::new(),
                             });
                         }
-                        if !full_recall && rank >= 500 { break; }
+                        if !full_recall && rank >= 500 {
+                            break;
+                        }
                     }
                 }
                 // chunk 级向量通道：只对"文档级粗筛已命中的 md5 集"做块级精检
@@ -1230,44 +1459,68 @@ fn assemble_conversation_prompt(
                     } else {
                         crate::db::tracker::get_files_by_ids(&c, &hit_ids).unwrap_or_default()
                     };
-                    let mut md5s: Vec<String> = recs
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|r| r.md5)
-                        .collect();
+                    let mut md5s: Vec<String> =
+                        recs.into_iter().flatten().filter_map(|r| r.md5).collect();
                     md5s.sort();
                     md5s.dedup();
                     if md5s.is_empty() {
                         // 粗筛 0 命中时回退全库 chunk 扫描（保底：不因漏斗丢失
                         // "仅块级可命中"的极端场景；正常粗筛命中数千份时走漏斗）。
-                        crate::ai::chunk_vector_scan_with_query_emb(&c, qe, chunk_threshold, chunk_top_k, chunk_vector_release_k)
+                        crate::ai::chunk_vector_scan_with_query_emb(
+                            &c,
+                            qe,
+                            chunk_threshold,
+                            chunk_top_k,
+                            chunk_vector_release_k,
+                        )
                     } else {
-                        crate::ai::chunk_vector_scan_for_md5s(&c, qe, &md5s, chunk_threshold, chunk_top_k, chunk_vector_release_k)
+                        crate::ai::chunk_vector_scan_for_md5s(
+                            &c,
+                            qe,
+                            &md5s,
+                            chunk_threshold,
+                            chunk_top_k,
+                            chunk_vector_release_k,
+                        )
                     }
                 } {
-                    log::info!("[AI]   chunk_vector_scan returned {} hits", chunk_hits.len());
+                    log::info!(
+                        "[AI]   chunk_vector_scan returned {} hits",
+                        chunk_hits.len()
+                    );
                     chunk_returned = chunk_hits.len();
-                    let mut by_md5: std::collections::HashMap<String, Vec<(usize, f32)>> = std::collections::HashMap::new();
-                    let mut md5_first_rank: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                    let mut by_md5: std::collections::HashMap<String, Vec<(usize, f32)>> =
+                        std::collections::HashMap::new();
+                    let mut md5_first_rank: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
                     for (rank, (md5, idx, sim)) in chunk_hits.into_iter().enumerate() {
                         md5_first_rank.entry(md5.clone()).or_insert(rank);
                         by_md5.entry(md5).or_default().push((idx, sim));
                     }
                     for (md5, chunks) in by_md5 {
-                        let Ok(file_ids) = crate::db::tracker::get_files_by_md5(&c, &md5) else { continue };
+                        let Ok(file_ids) = crate::db::tracker::get_files_by_md5(&c, &md5) else {
+                            continue;
+                        };
                         let first_rank = md5_first_rank.get(&md5).copied().unwrap_or(0);
                         // 块相似度过阈=强命中；保底放行的弱块降权（与文件级一致）。
                         let best = chunks.iter().map(|(_, s)| *s).fold(0.0_f32, f32::max);
-                        let chunk_w =
-                            if best >= chunk_threshold { chunk_rrf_weight } else { weak_vector_weight };
+                        let chunk_w = if best >= chunk_threshold {
+                            chunk_rrf_weight
+                        } else {
+                            weak_vector_weight
+                        };
                         for fid in file_ids {
                             rrf_add(&mut rrf_acc, &fid, first_rank, chunk_w);
                             if all_seen.insert(fid.clone()) {
                                 all_hits.push(ScoredHit {
-                                    file_id: fid, path: String::new(), bm25_score: None,
+                                    file_id: fid,
+                                    path: String::new(),
+                                    bm25_score: None,
                                     semantic_score: chunks.first().map(|(_, s)| *s as f64),
-                                    rrf_score: None, from_history: false,
-                                    from_chunk: true, hit_chunks: chunks.clone(),
+                                    rrf_score: None,
+                                    from_history: false,
+                                    from_chunk: true,
+                                    hit_chunks: chunks.clone(),
                                 });
                             } else if let Some(h) = all_hits.iter_mut().find(|h| h.file_id == fid) {
                                 // 文件已从 BM25/向量通道进池 → 命中块仍须并入，
@@ -1278,29 +1531,46 @@ fn assemble_conversation_prompt(
                     }
                 }
             }
-            emit_progress("vector", &format!("语义扫描完成，累计 {} 份", all_hits.len()), all_hits.len(), all_hits.len());
+            emit_progress(
+                "vector",
+                &format!("语义扫描完成，累计 {} 份", all_hits.len()),
+                all_hits.len(),
+                all_hits.len(),
+            );
         }
         let c = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
         let path_kws: Vec<String> = if final_kws.is_empty() {
             // 无实体词时退化为完整问句 OR 分词片段，尽量不丢召回
             crate::search::schema::split_query_terms(&search_q)
                 .split_whitespace()
-                .map(|s| s.trim_matches(|c: char| c == '"' || c == '\'' || c == '(' || c == ')').to_string())
+                .map(|s| {
+                    s.trim_matches(|c: char| c == '"' || c == '\'' || c == '(' || c == ')')
+                        .to_string()
+                })
                 .filter(|s| !s.is_empty() && s != "OR")
                 .collect()
         } else {
             final_kws.clone()
         };
         if let Ok(path_hits) = crate::db::tracker::path_match_files(&c, &path_kws) {
-            log::info!("[AI]   path_match_files returned {} hits (kws={:?})", path_hits.len(), path_kws);
+            log::info!(
+                "[AI]   path_match_files returned {} hits (kws={:?})",
+                path_hits.len(),
+                path_kws
+            );
             path_returned = path_hits.len();
             for (rank, (fid, _path)) in path_hits.into_iter().enumerate() {
                 rrf_add(&mut rrf_acc, &fid, rank, 1.0);
                 if all_seen.insert(fid.clone()) {
                     all_hits.push(ScoredHit {
-                        file_id: fid, path: String::new(), bm25_score: None,
-                        semantic_score: None, rrf_score: None, from_history: false,
-                        from_chunk: false, hit_chunks: Vec::new(),
+                        file_id: fid,
+                        path: String::new(),
+                        bm25_score: None,
+                        semantic_score: None,
+                        rrf_score: None,
+                        from_history: false,
+                        from_chunk: false,
+                        hit_chunks: Vec::new(),
                     });
                 }
             }
@@ -1316,15 +1586,27 @@ fn assemble_conversation_prompt(
         {
             let c = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
             let cands = char_cooccur_candidates(
-                &c, &final_kws, CHAR_FALLBACK_MAX_CHARS, CHAR_FALLBACK_MAX_CANDIDATES,
+                &c,
+                &final_kws,
+                CHAR_FALLBACK_MAX_CHARS,
+                CHAR_FALLBACK_MAX_CANDIDATES,
             );
-            log::info!("[AI]   char_fallback: kws={:?} -> {} candidates", final_kws, cands.len());
+            log::info!(
+                "[AI]   char_fallback: kws={:?} -> {} candidates",
+                final_kws,
+                cands.len()
+            );
             for (rank, (fid, path)) in cands.into_iter().enumerate() {
                 rrf_add(&mut rrf_acc, &fid, rank, char_fallback_weight);
                 if all_seen.insert(fid.clone()) {
                     all_hits.push(ScoredHit {
-                        file_id: fid, path, bm25_score: None, semantic_score: None,
-                        rrf_score: None, from_history: false, from_chunk: false,
+                        file_id: fid,
+                        path,
+                        bm25_score: None,
+                        semantic_score: None,
+                        rrf_score: None,
+                        from_history: false,
+                        from_chunk: false,
                         hit_chunks: Vec::new(),
                     });
                 }
@@ -1333,7 +1615,8 @@ fn assemble_conversation_prompt(
         {
             let c = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
             // 批量补全 path，避免每 hit 一次 DB round trip（N+1）
-            let missing_ids: Vec<String> = all_hits.iter()
+            let missing_ids: Vec<String> = all_hits
+                .iter()
                 .filter(|h| h.path.is_empty())
                 .map(|h| h.file_id.clone())
                 .collect();
@@ -1396,13 +1679,16 @@ fn assemble_conversation_prompt(
             ..Default::default()
         };
         let mut suff_report = check_sufficiency(&suff_signals);
-        events.push(("sufficiency_check".into(), serde_json::json!({
-            "round": 0,
-            "hit_count": suff_signals.hit_count,
-            "sufficient": suff_report.sufficient,
-            "reasons": &suff_report.reasons,
-            "suggested": &suff_report.suggested,
-        })));
+        events.push((
+            "sufficiency_check".into(),
+            serde_json::json!({
+                "round": 0,
+                "hit_count": suff_signals.hit_count,
+                "sufficient": suff_report.sufficient,
+                "reasons": &suff_report.reasons,
+                "suggested": &suff_report.suggested,
+            }),
+        ));
         while progressive_enabled
             && !progressive_shadow
             && !suff_report.sufficient
@@ -1418,7 +1704,11 @@ fn assemble_conversation_prompt(
             }
             emit_progress(
                 "progressive",
-                &format!("补充检索... 第 {} 轮（{} 个查询变体）", progressive_rounds + 1, variants.len()),
+                &format!(
+                    "补充检索... 第 {} 轮（{} 个查询变体）",
+                    progressive_rounds + 1,
+                    variants.len()
+                ),
                 0,
                 0,
             );
@@ -1468,15 +1758,18 @@ fn assemble_conversation_prompt(
                 .any(|h| h.bm25_score.is_some_and(|s| s > 0.0));
             suff_signals.has_strong_vector = all_hits.iter().any(|h| h.semantic_score.is_some());
             suff_report = check_sufficiency(&suff_signals);
-            events.push(("progressive_round".into(), serde_json::json!({
-                "round": progressive_rounds,
-                "queries": variants,
-                "added": added,
-                "hit_count": all_hits.len(),
-                "sufficient": suff_report.sufficient,
-                "reasons": &suff_report.reasons,
-                "suggested": &suff_report.suggested,
-            })));
+            events.push((
+                "progressive_round".into(),
+                serde_json::json!({
+                    "round": progressive_rounds,
+                    "queries": variants,
+                    "added": added,
+                    "hit_count": all_hits.len(),
+                    "sufficient": suff_report.sufficient,
+                    "reasons": &suff_report.reasons,
+                    "suggested": &suff_report.suggested,
+                }),
+            ));
             if added == 0 {
                 break;
             }
@@ -1484,7 +1777,11 @@ fn assemble_conversation_prompt(
         // 统一排序：三通道命中按混合分（weighted_mix）降序排列，而非按通道
         // 添加顺序。BM25 分与语义分归一化后加权（w=semantic_weight），
         // 路径命中（无分）排最后。保证"最相关的文件先进注入前 30"。
-        trace_rank("3. 三通道合并+范围过滤后", all_hits.iter().map(|h| h.file_id.as_str()), &trace_ids_v);
+        trace_rank(
+            "3. 三通道合并+范围过滤后",
+            all_hits.iter().map(|h| h.file_id.as_str()),
+            &trace_ids_v,
+        );
         if all_hits.len() > 1 {
             if use_rrf {
                 for h in &mut all_hits {
@@ -1497,19 +1794,33 @@ fn assemble_conversation_prompt(
                 });
             } else {
                 let weight = crate::config::load_config().semantic_weight.clamp(0.0, 1.0);
-                let max_bm25 = all_hits.iter()
+                let max_bm25 = all_hits
+                    .iter()
                     .filter_map(|h| h.bm25_score)
                     .fold(0.0_f64, f64::max);
-                let max_sem = all_hits.iter()
+                let max_sem = all_hits
+                    .iter()
                     .filter_map(|h| h.semantic_score)
                     .fold(0.0_f64, f64::max);
                 all_hits.sort_by(|a, b| {
                     let score = |h: &ScoredHit| -> f64 {
-                        let b = h.bm25_score.map(|s| if max_bm25 > 0.0 { s / max_bm25 } else { 0.0 }).unwrap_or(0.0);
-                        let s = h.semantic_score.map(|x| if max_sem > 0.0 { x / max_sem } else { 0.0 }).unwrap_or(0.0);
-                        if b > 0.0 || s > 0.0 { weight * s + (1.0 - weight) * b } else { 0.0 }
+                        let b = h
+                            .bm25_score
+                            .map(|s| if max_bm25 > 0.0 { s / max_bm25 } else { 0.0 })
+                            .unwrap_or(0.0);
+                        let s = h
+                            .semantic_score
+                            .map(|x| if max_sem > 0.0 { x / max_sem } else { 0.0 })
+                            .unwrap_or(0.0);
+                        if b > 0.0 || s > 0.0 {
+                            weight * s + (1.0 - weight) * b
+                        } else {
+                            0.0
+                        }
                     };
-                    score(b).partial_cmp(&score(a)).unwrap_or(std::cmp::Ordering::Equal)
+                    score(b)
+                        .partial_cmp(&score(a))
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
         }
@@ -1526,11 +1837,21 @@ fn assemble_conversation_prompt(
             // 重排是最长的**静默**阶段：远程 /rerank 一次要传 50 份片段，实测
             // 17s（debug）且此前一行日志/事件都不发 —— 用户只看到"语义扫描完成"
             // 之后界面彻底不动。开始/备妥/完成各发一次。
-            emit_progress("rerank", &format!("重排中... 候选 {top_n} 份（远程重排通常需数秒）"), 0, 0);
+            emit_progress(
+                "rerank",
+                &format!("重排中... 候选 {top_n} 份（远程重排通常需数秒）"),
+                0,
+                0,
+            );
             let rc = ctx.db.get().map_err(|e| format!("db error: {e}"))?;
-            let cand_ids: Vec<String> = all_hits[..top_n].iter().map(|h| h.file_id.clone()).collect();
-            let cand_recs = crate::db::tracker::get_files_by_ids(&rc, &cand_ids).unwrap_or_default();
-            let mut md5s: Vec<String> = cand_recs.iter()
+            let cand_ids: Vec<String> = all_hits[..top_n]
+                .iter()
+                .map(|h| h.file_id.clone())
+                .collect();
+            let cand_recs =
+                crate::db::tracker::get_files_by_ids(&rc, &cand_ids).unwrap_or_default();
+            let mut md5s: Vec<String> = cand_recs
+                .iter()
                 .filter_map(|r| r.as_ref().and_then(|r| r.md5.clone()))
                 .collect();
             md5s.sort();
@@ -1540,7 +1861,8 @@ fn assemble_conversation_prompt(
                     .unwrap_or_default(),
                 None => Vec::new(),
             };
-            let mut chunks_by_md5: std::collections::HashMap<String, Vec<(usize, Vec<f32>)>> = std::collections::HashMap::new();
+            let mut chunks_by_md5: std::collections::HashMap<String, Vec<(usize, Vec<f32>)>> =
+                std::collections::HashMap::new();
             for (md5, idx, vec) in chunk_embs {
                 chunks_by_md5.entry(md5).or_default().push((idx, vec));
             }
@@ -1561,12 +1883,15 @@ fn assemble_conversation_prompt(
                 let passage = if let Some(qe) = &query_emb {
                     if let Some(chunks) = chunks_by_md5.get(md5) {
                         let best = chunks.iter().max_by(|(_, a), (_, b)| {
-                            crate::ai::cosine(qe, a).partial_cmp(&crate::ai::cosine(qe, b))
+                            crate::ai::cosine(qe, a)
+                                .partial_cmp(&crate::ai::cosine(qe, b))
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         });
                         if let Some((chunk_idx, _)) = best {
-                            let db_chunks = crate::db::chunks::get_chunks(&rc, md5).unwrap_or_default();
-                            db_chunks.iter()
+                            let db_chunks =
+                                crate::db::chunks::get_chunks(&rc, md5).unwrap_or_default();
+                            db_chunks
+                                .iter()
                                 .find(|c| c.chunk_index as usize == *chunk_idx)
                                 .map(|c| crate::ai::truncate_for_rerank(&c.text))
                         } else {
@@ -1579,7 +1904,9 @@ fn assemble_conversation_prompt(
                     None
                 };
                 let passage = passage.or_else(|| {
-                    crate::db::tracker::get_content(&rc, md5).ok().flatten()
+                    crate::db::tracker::get_content(&rc, md5)
+                        .ok()
+                        .flatten()
                         .map(|t| crate::ai::truncate_for_rerank(&t))
                 });
                 if let Some(p) = passage {
@@ -1589,7 +1916,12 @@ fn assemble_conversation_prompt(
             }
             drop(rc);
             if !passages.is_empty() {
-                emit_progress("rerank", &format!("重排中... 已备妥 {} 份候选片段", passages.len()), 0, 0);
+                emit_progress(
+                    "rerank",
+                    &format!("重排中... 已备妥 {} 份候选片段", passages.len()),
+                    0,
+                    0,
+                );
                 // 重排失败**必须**如实说：以前无论成败都发"重排完成，N 份候选已重排"，
                 // 于是模型没加载/网关 404 时用户看到的是"重排生效了"，实际是原始
                 // 顺序 —— 静默降级被包装成了成功（与 embedding 那次事故同一类）。
@@ -1603,21 +1935,35 @@ fn assemble_conversation_prompt(
                             .and_then(|v| v.trim().parse::<f64>().ok())
                             .unwrap_or(0.3);
                         let perm = apply_rerank_order(&all_hits, &rerank_idx, &scores, fusion_w);
-                        let new_hits: Vec<ScoredHit> = perm.iter().map(|&i| all_hits[i].clone()).collect();
+                        let new_hits: Vec<ScoredHit> =
+                            perm.iter().map(|&i| all_hits[i].clone()).collect();
                         all_hits = new_hits;
-                        trace_rank("4. rerank 后", all_hits.iter().map(|h| h.file_id.as_str()), &trace_ids_v);
+                        trace_rank(
+                            "4. rerank 后",
+                            all_hits.iter().map(|h| h.file_id.as_str()),
+                            &trace_ids_v,
+                        );
                         log::info!("[AI]   rerank: reordered {} candidates", rerank_idx.len());
                         rerank_note = "重排完成";
                     }
                     Some(scores) => {
-                        log::warn!("[AI]   rerank: score count mismatch ({} vs {}), keeping original order", scores.len(), rerank_idx.len());
+                        log::warn!(
+                            "[AI]   rerank: score count mismatch ({} vs {}), keeping original order",
+                            scores.len(),
+                            rerank_idx.len()
+                        );
                         rerank_note = "重排跳过（返回条数与候选不符，保持原顺序）";
                     }
                     None => {
                         log::warn!("[AI]   rerank: unavailable, keeping original order");
                     }
                 }
-                emit_progress("rerank", &format!("{rerank_note}（{} 份候选）", rerank_idx.len()), rerank_idx.len(), rerank_idx.len());
+                emit_progress(
+                    "rerank",
+                    &format!("{rerank_note}（{} 份候选）", rerank_idx.len()),
+                    rerank_idx.len(),
+                    rerank_idx.len(),
+                );
             } else {
                 emit_progress("rerank", "重排跳过（无可用候选片段）", 0, 0);
             }
@@ -1684,16 +2030,19 @@ fn assemble_conversation_prompt(
                     missing_slots: missing_slots_found.clone(),
                     ..Default::default()
                 });
-                events.push(("sufficiency_check".into(), serde_json::json!({
-                    "round": progressive_rounds + 1,
-                    "phase": "post_rerank",
-                    "hit_count": all_hits.len(),
-                    "missing_entities": &missing_entities,
-                    "missing_slots": &missing_slots_found,
-                    "sufficient": post_report.sufficient,
-                    "reasons": &post_report.reasons,
-                    "suggested": &post_report.suggested,
-                })));
+                events.push((
+                    "sufficiency_check".into(),
+                    serde_json::json!({
+                        "round": progressive_rounds + 1,
+                        "phase": "post_rerank",
+                        "hit_count": all_hits.len(),
+                        "missing_entities": &missing_entities,
+                        "missing_slots": &missing_slots_found,
+                        "sufficient": post_report.sufficient,
+                        "reasons": &post_report.reasons,
+                        "suggested": &post_report.suggested,
+                    }),
+                ));
                 if !progressive_shadow && progressive_rounds < progressive_max_rounds {
                     let mut variants: Vec<String> = Vec::new();
                     for q in missing_entities
@@ -1770,35 +2119,52 @@ fn assemble_conversation_prompt(
                                 )
                             });
                             progressive_rounds += 1;
-                            events.push(("progressive_round".into(), serde_json::json!({
-                                "round": progressive_rounds,
-                                "phase": "post_rerank",
-                                "queries": variants,
-                                "added": added,
-                                "promoted": promoted,
-                                "hit_count": all_hits.len(),
-                                "missing_entities": &missing_entities,
-                                "missing_slots": &missing_slots_found,
-                            })));
+                            events.push((
+                                "progressive_round".into(),
+                                serde_json::json!({
+                                    "round": progressive_rounds,
+                                    "phase": "post_rerank",
+                                    "queries": variants,
+                                    "added": added,
+                                    "promoted": promoted,
+                                    "hit_count": all_hits.len(),
+                                    "missing_entities": &missing_entities,
+                                    "missing_slots": &missing_slots_found,
+                                }),
+                            ));
                         } else {
                             // Keep the attempt visible even when the variant
                             // returned only already-seen files.
-                            events.push(("progressive_round".into(), serde_json::json!({
-                                "round": progressive_rounds + 1,
-                                "phase": "post_rerank",
-                                "queries": variants,
-                                "added": 0,
-                                "hit_count": all_hits.len(),
-                                "missing_entities": &missing_entities,
-                                "missing_slots": &missing_slots_found,
-                            })));
+                            events.push((
+                                "progressive_round".into(),
+                                serde_json::json!({
+                                    "round": progressive_rounds + 1,
+                                    "phase": "post_rerank",
+                                    "queries": variants,
+                                    "added": 0,
+                                    "hit_count": all_hits.len(),
+                                    "missing_entities": &missing_entities,
+                                    "missing_slots": &missing_slots_found,
+                                }),
+                            ));
                         }
                     }
                 }
             }
         }
-        emit_progress("retrieval", &format!("三路合并完成，共 {} 份文件", all_hits.len()), all_hits.len(), all_hits.len());
-        log::info!("[AI]   scan: q=\"{}\" bm25={} extra={} total={}", truncate_text(&search_q, 30), bm25_count, all_hits.len().saturating_sub(bm25_count), all_hits.len());
+        emit_progress(
+            "retrieval",
+            &format!("三路合并完成，共 {} 份文件", all_hits.len()),
+            all_hits.len(),
+            all_hits.len(),
+        );
+        log::info!(
+            "[AI]   scan: q=\"{}\" bm25={} extra={} total={}",
+            truncate_text(&search_q, 30),
+            bm25_count,
+            all_hits.len().saturating_sub(bm25_count),
+            all_hits.len()
+        );
     }
 
     const MAX_CONTENT_INJECT: usize = 30;
@@ -1806,8 +2172,10 @@ fn assemble_conversation_prompt(
 
     // 预取本轮需要的所有文件记录（旧来源 + mention + 注入候选），
     // 后续循环一律查内存 Map，避免每文件一次 DB round trip（N+1）。
-    let mut rec_by_id: std::collections::HashMap<String, crate::db::tracker::FileRecord> = std::collections::HashMap::new();
-    let mut md5_to_text: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut rec_by_id: std::collections::HashMap<String, crate::db::tracker::FileRecord> =
+        std::collections::HashMap::new();
+    let mut md5_to_text: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     {
         let mut need_ids: Vec<String> = Vec::new();
         need_ids.extend(source_ids.iter().cloned());
@@ -1860,12 +2228,24 @@ fn assemble_conversation_prompt(
     };
     let mut history_resolved: Vec<(String, String)> = Vec::new(); // (file_id, path) 待随材料注入
     if is_follow_up {
-        let message_text: String = messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join(" ");
+        let message_text: String = messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         for fid in source_ids.iter().rev().take(history_cap * 2) {
-            if history_resolved.len() >= history_cap { break; }
-            if all_seen.contains(fid) { continue; }
-            let Some(rec) = rec_by_id.get(fid) else { continue };
-            if rec.status != "active" || rec.md5.is_none() { continue; }
+            if history_resolved.len() >= history_cap {
+                break;
+            }
+            if all_seen.contains(fid) {
+                continue;
+            }
+            let Some(rec) = rec_by_id.get(fid) else {
+                continue;
+            };
+            if rec.status != "active" || rec.md5.is_none() {
+                continue;
+            }
             // 只沿用与本轮检索对象相关的旧材料：「他和陈秀芳谁大」本轮只查陈秀芳，
             // 就不再带上一轮的常宏材料（否则 12 个名额被旧对象占满）。
             // `History` 分支不筛：它没有新检索，沿用就是全部材料。
@@ -1886,18 +2266,23 @@ fn assemble_conversation_prompt(
             }
             // 追问未点名文件时也保留（保底证据），而非要求文件名出现在问句中
             let named = {
-                let stem = std::path::Path::new(&rec.path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                let stem = std::path::Path::new(&rec.path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
                 !stem.is_empty() && message_text.contains(stem.as_str())
             };
             // 模型已判定 history/both ⇒ 明确要沿用上文，不再让启发式否决。
-            if matches!(basis, super::rewrite::AnswerBasis::History | super::rewrite::AnswerBasis::Both)
-                || super::rewrite::should_carry_history(
-                    is_follow_up,
-                    context_dependent,
-                    named,
-                    all_hits.is_empty(),
-                )
-            {
+            if matches!(
+                basis,
+                super::rewrite::AnswerBasis::History | super::rewrite::AnswerBasis::Both
+            ) || super::rewrite::should_carry_history(
+                is_follow_up,
+                context_dependent,
+                named,
+                all_hits.is_empty(),
+            ) {
                 all_seen.insert(fid.clone());
                 // 记入 history_resolved，稍后随 Layer 0.5 注入为实际材料
                 if !history_resolved.iter().any(|(id, _)| id == fid) {
@@ -1908,15 +2293,19 @@ fn assemble_conversation_prompt(
     }
 
     let from_history_count = history_resolved.len();
-    events.push(("retrieval".into(), serde_json::json!({
-        "search_query": search_q,
-        "total_matches": all_hits.len(),
-        "from_history_count": from_history_count,
-    })));
+    events.push((
+        "retrieval".into(),
+        serde_json::json!({
+            "search_query": search_q,
+            "total_matches": all_hits.len(),
+            "from_history_count": from_history_count,
+        }),
+    ));
 
     let mut docs: Vec<String> = Vec::new();
     let mut evidence: Vec<EvidenceItem> = Vec::new();
-    let mut mention_index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut mention_index: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let mut mention_has_content = false;
 
     // Layer 0: Always load explicitly scoped files into context (independent of BM25).
@@ -1929,8 +2318,15 @@ fn assemble_conversation_prompt(
             let rec = rec_by_id.get(fid)?;
             let md5 = rec.md5.as_ref()?;
             let text = md5_to_text.get(md5)?;
-            if text.trim().is_empty() { return None; }
-            Some((fid.clone(), resolved_path.clone(), md5.clone(), text.clone()))
+            if text.trim().is_empty() {
+                return None;
+            }
+            Some((
+                fid.clone(),
+                resolved_path.clone(),
+                md5.clone(),
+                text.clone(),
+            ))
         })
         .collect();
     let per_mention_file = mention_total_budget / mention_files_with_content.len().max(1);
@@ -1938,7 +2334,8 @@ fn assemble_conversation_prompt(
     for (fid, resolved_path, md5, text) in mention_files_with_content.iter() {
         let n = assign_material_no(&mut material_order, fid);
         mention_has_content = true;
-        let (injected, injected_spans) = chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_mention_file, &[]);
+        let (injected, injected_spans) =
+            chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_mention_file, &[]);
         if !injected.trim().is_empty() {
             docs.push(format!("[{n}]（{resolved_path}）\n{injected}"));
             mention_budget_used = mention_budget_used.saturating_add(injected.chars().count());
@@ -1951,7 +2348,11 @@ fn assemble_conversation_prompt(
                 semantic_score: None,
                 rrf_score: None,
                 rewritten,
-                rewritten_query: if rewritten { Some(search_q.clone()) } else { None },
+                rewritten_query: if rewritten {
+                    Some(search_q.clone())
+                } else {
+                    None
+                },
                 from_history: false,
                 material_no: n,
                 injected_spans,
@@ -1959,7 +2360,12 @@ fn assemble_conversation_prompt(
         }
     }
     if !mention_files_with_content.is_empty() {
-        log::info!("[AI]   Layer0 mentions: {} files, {:.1}k/{}k budget used", mention_files_with_content.len(), mention_budget_used as f64 / 1000.0, mention_total_budget as f64 / 1000.0);
+        log::info!(
+            "[AI]   Layer0 mentions: {} files, {:.1}k/{}k budget used",
+            mention_files_with_content.len(),
+            mention_budget_used as f64 / 1000.0,
+            mention_total_budget as f64 / 1000.0
+        );
     }
 
     // Layer 0.5: 上一轮引用的证据随追问带入本轮为保底材料（缺陷 3 修复）。
@@ -1976,7 +2382,9 @@ fn assemble_conversation_prompt(
             let rec = rec_by_id.get(fid)?;
             let md5 = rec.md5.as_ref()?;
             let text = md5_to_text.get(md5)?;
-            if text.trim().is_empty() { return None; }
+            if text.trim().is_empty() {
+                return None;
+            }
             Some((fid.clone(), path.clone(), md5.clone(), text.clone()))
         })
         .collect();
@@ -1984,7 +2392,8 @@ fn assemble_conversation_prompt(
     let mut history_budget_used = 0usize;
     for (fid, resolved_path, md5, text) in history_files_with_content.iter() {
         let n = assign_material_no(&mut material_order, fid);
-        let (injected, injected_spans) = chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_history_file, &[]);
+        let (injected, injected_spans) =
+            chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_history_file, &[]);
         if !injected.trim().is_empty() {
             docs.push(format!("[{n}]（{resolved_path}）\n{injected}"));
             history_budget_used = history_budget_used.saturating_add(injected.chars().count());
@@ -1997,7 +2406,11 @@ fn assemble_conversation_prompt(
                 semantic_score: None,
                 rrf_score: None,
                 rewritten,
-                rewritten_query: if rewritten { Some(search_q.clone()) } else { None },
+                rewritten_query: if rewritten {
+                    Some(search_q.clone())
+                } else {
+                    None
+                },
                 from_history: true,
                 material_no: n,
                 injected_spans,
@@ -2005,7 +2418,12 @@ fn assemble_conversation_prompt(
         }
     }
     if !history_files_with_content.is_empty() {
-        log::info!("[AI]   Layer0.5 history: {} files carried forward, {:.1}k/{}k budget used", history_files_with_content.len(), history_budget_used as f64 / 1000.0, history_total_budget as f64 / 1000.0);
+        log::info!(
+            "[AI]   Layer0.5 history: {} files carried forward, {:.1}k/{}k budget used",
+            history_files_with_content.len(),
+            history_budget_used as f64 / 1000.0,
+            history_total_budget as f64 / 1000.0
+        );
     }
 
     // ── Layer 0.6: 「先按上文、作答前自检」的第二段（方案 3） ─────────────
@@ -2020,7 +2438,12 @@ fn assemble_conversation_prompt(
     if skip_retrieval {
         check_cancel!();
         let mut prior_answers = String::new();
-        for m in messages.iter().rev().filter(|m| m.role == "assistant").take(2) {
+        for m in messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == "assistant")
+            .take(2)
+        {
             prior_answers.push_str(&truncate_text(&m.content, 2000));
             prior_answers.push('\n');
         }
@@ -2090,8 +2513,8 @@ fn assemble_conversation_prompt(
                             md5s.sort();
                             md5s.dedup();
                             md5s.retain(|m| !md5_to_text.contains_key(m));
-                            let contents = crate::db::tracker::get_contents(&conn, &md5s)
-                                .unwrap_or_default();
+                            let contents =
+                                crate::db::tracker::get_contents(&conn, &md5s).unwrap_or_default();
                             for (m, c) in md5s.iter().zip(contents.iter()) {
                                 if let Some(text) = c {
                                     md5_to_text.insert(m.clone(), text.clone());
@@ -2140,13 +2563,23 @@ fn assemble_conversation_prompt(
         MAX_CONTENT_INJECT.saturating_sub(carried)
     };
     let scoped = |h: &ScoredHit| -> bool {
-        hit_in_scope(&h.file_id, &h.path, path_prefixes_opt.as_deref(), mention_file_ids.as_deref())
+        hit_in_scope(
+            &h.file_id,
+            &h.path,
+            path_prefixes_opt.as_deref(),
+            mention_file_ids.as_deref(),
+        )
     };
-    let content_hits: Vec<&ScoredHit> = all_hits.iter()
+    let content_hits: Vec<&ScoredHit> = all_hits
+        .iter()
         .filter(|h| !h.from_history && !mention_index.contains_key(&h.path) && scoped(h))
         .take(inject_limit)
         .collect();
-    trace_rank("5. content_hits(注入候选)", content_hits.iter().map(|h| h.file_id.as_str()), &trace_ids_v);
+    trace_rank(
+        "5. content_hits(注入候选)",
+        content_hits.iter().map(|h| h.file_id.as_str()),
+        &trace_ids_v,
+    );
     let mut content_budget = CONTEXT_BUDGET
         .saturating_sub(SYSTEM_OVERHEAD)
         .saturating_sub(ANSWER_RESERVE);
@@ -2156,60 +2589,81 @@ fn assemble_conversation_prompt(
         .unwrap_or(1)
         .min(2);
     emit_progress("injection", "注入文件内容中...", 0, content_hits.len());
-    log::info!("[AI]   injection: content_hits={} mention_has_content={}", content_hits.len(), mention_has_content);
+    log::info!(
+        "[AI]   injection: content_hits={} mention_has_content={}",
+        content_hits.len(),
+        mention_has_content
+    );
     let mut inject_idx = 0usize;
     let mut inject_skipped = 0usize;
     let mut content_injected = 0usize;
     for hit in &content_hits {
-        if inject_idx.is_multiple_of(10) { check_cancel!(); }
+        if inject_idx.is_multiple_of(10) {
+            check_cancel!();
+        }
         if let Some(rec) = rec_by_id.get(&hit.file_id)
             && let Some(md5) = &rec.md5
-                && let Some(text) = md5_to_text.get(md5)
-                    && !text.trim().is_empty() {
-                        let per_file = if full_recall {
-                            content_budget
-                        } else {
-                            (content_budget * PER_FILE_PCT / 100).max(MIN_PER_FILE).min(content_budget)
-                        };
-                        let expanded_chunks = if neighbor_radius > 0 && !hit.hit_chunks.is_empty() {
-                            expand_neighbor_chunks(&hit.hit_chunks, neighbor_radius)
-                        } else {
-                            Vec::new()
-                        };
-                        let hit_chunks: &[(usize, f32)] = if expanded_chunks.is_empty() {
-                            &hit.hit_chunks
-                        } else {
-                            &expanded_chunks
-                        };
-                        let (injected, injected_spans) = chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_file, hit_chunks);
-                        if !injected.trim().is_empty() {
-                            let n = assign_material_no(&mut material_order, &hit.file_id);
-                            docs.push(format!("[{n}]（{}）\n{}", rec.path, injected));
-                            evidence.push(EvidenceItem {
-                                file_id: hit.file_id.clone(),
-                                path: rec.path.clone(),
-                                snippet: cited_excerpt(text, &search_terms, 300),
-                                bm25_score: hit.bm25_score,
-                                semantic_score: hit.semantic_score,
-                                rrf_score: hit.rrf_score,
-                                rewritten,
-                                rewritten_query: if rewritten { Some(search_q.clone()) } else { None },
-                                from_history: false,
-                                material_no: n,
-                                injected_spans,
-                            });
-                            content_budget = content_budget.saturating_sub(injected.chars().count());
-                            content_injected += 1;
-                        }
-                        if content_budget < MIN_PER_FILE { break; }
+            && let Some(text) = md5_to_text.get(md5)
+            && !text.trim().is_empty()
+        {
+            let per_file = if full_recall {
+                content_budget
+            } else {
+                (content_budget * PER_FILE_PCT / 100)
+                    .max(MIN_PER_FILE)
+                    .min(content_budget)
+            };
+            let expanded_chunks = if neighbor_radius > 0 && !hit.hit_chunks.is_empty() {
+                expand_neighbor_chunks(&hit.hit_chunks, neighbor_radius)
+            } else {
+                Vec::new()
+            };
+            let hit_chunks: &[(usize, f32)] = if expanded_chunks.is_empty() {
+                &hit.hit_chunks
+            } else {
+                &expanded_chunks
+            };
+            let (injected, injected_spans) =
+                chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_file, hit_chunks);
+            if !injected.trim().is_empty() {
+                let n = assign_material_no(&mut material_order, &hit.file_id);
+                docs.push(format!("[{n}]（{}）\n{}", rec.path, injected));
+                evidence.push(EvidenceItem {
+                    file_id: hit.file_id.clone(),
+                    path: rec.path.clone(),
+                    snippet: cited_excerpt(text, &search_terms, 300),
+                    bm25_score: hit.bm25_score,
+                    semantic_score: hit.semantic_score,
+                    rrf_score: hit.rrf_score,
+                    rewritten,
+                    rewritten_query: if rewritten {
+                        Some(search_q.clone())
                     } else {
-                    // 命中没有记录/正文缓存 → 整份跳过。**静默跳过 == 检索到了却等于没检索**：
-                    // v1.5.11 的补查失效就是这样（189 命中、注入 0 份、无任何告警）。
-                    inject_skipped += 1;
-                    }
+                        None
+                    },
+                    from_history: false,
+                    material_no: n,
+                    injected_spans,
+                });
+                content_budget = content_budget.saturating_sub(injected.chars().count());
+                content_injected += 1;
+            }
+            if content_budget < MIN_PER_FILE {
+                break;
+            }
+        } else {
+            // 命中没有记录/正文缓存 → 整份跳过。**静默跳过 == 检索到了却等于没检索**：
+            // v1.5.11 的补查失效就是这样（189 命中、注入 0 份、无任何告警）。
+            inject_skipped += 1;
+        }
         inject_idx += 1;
         if inject_idx.is_multiple_of(10) || inject_idx == content_hits.len() {
-            emit_progress("injection", &format!("注入中 {}/{}", inject_idx, content_hits.len()), inject_idx, content_hits.len());
+            emit_progress(
+                "injection",
+                &format!("注入中 {}/{}", inject_idx, content_hits.len()),
+                inject_idx,
+                content_hits.len(),
+            );
         }
     }
     if inject_skipped > 0 {
@@ -2240,7 +2694,9 @@ fn assemble_conversation_prompt(
                  FROM file_tracking \
                  WHERE status='active' AND indexed=1 AND path LIKE ?1 \
                  ORDER BY path LIMIT 50",
-            ) else { continue };
+            ) else {
+                continue;
+            };
             let Ok(rows) = stmt.query_map(rusqlite::params![&pat], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -2248,22 +2704,35 @@ fn assemble_conversation_prompt(
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
                 ))
-            }) else { continue };
+            }) else {
+                continue;
+            };
             for row in rows.flatten() {
                 let (id, path, md5, text) = row;
-                let (Some(md5), Some(text)) = (md5, text) else { continue };
-                if text.trim().is_empty() || !seen_ids.insert(id.clone()) { continue }
+                let (Some(md5), Some(text)) = (md5, text) else {
+                    continue;
+                };
+                if text.trim().is_empty() || !seen_ids.insert(id.clone()) {
+                    continue;
+                }
                 scope_files.push((id, path, md5, text));
             }
         }
         if !scope_files.is_empty() {
-            let budget = if content_budget > 0 { content_budget } else { CONTEXT_BUDGET / 3 };
+            let budget = if content_budget > 0 {
+                content_budget
+            } else {
+                CONTEXT_BUDGET / 3
+            };
             let per_file = (budget / scope_files.len()).max(500);
             let mut injected_n = 0usize;
             for (fid, path, md5, text) in &scope_files {
                 let n = assign_material_no(&mut material_order, fid);
-                let (injected, injected_spans) = chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_file, &[]);
-                if injected.trim().is_empty() { continue }
+                let (injected, injected_spans) =
+                    chunked_or_truncated_with_budget(&conn, md5, text, &search_q, per_file, &[]);
+                if injected.trim().is_empty() {
+                    continue;
+                }
                 docs.push(format!("[{n}]（{path}）\n{injected}"));
                 evidence.push(EvidenceItem {
                     file_id: fid.clone(),
@@ -2273,14 +2742,21 @@ fn assemble_conversation_prompt(
                     semantic_score: None,
                     rrf_score: None,
                     rewritten,
-                    rewritten_query: if rewritten { Some(search_q.clone()) } else { None },
+                    rewritten_query: if rewritten {
+                        Some(search_q.clone())
+                    } else {
+                        None
+                    },
                     from_history: false,
                     material_no: n,
                     injected_spans,
                 });
                 injected_n += 1;
             }
-            log::info!("[AI] scope fallback: strict+目录引用零检索，回退注入范围内 {injected_n}/{} 份文件", scope_files.len());
+            log::info!(
+                "[AI] scope fallback: strict+目录引用零检索，回退注入范围内 {injected_n}/{} 份文件",
+                scope_files.len()
+            );
         }
     }
 
@@ -2305,38 +2781,67 @@ fn assemble_conversation_prompt(
     const CHAT_RECALL_BUDGET: usize = 20_000;
     const CHAT_RECALL_PER_MSG: usize = 2_000;
     const CHAT_RECALL_PER_MSG_HISTORY: usize = 8_000;
-    let per_msg_cap = if recall_all { CHAT_RECALL_PER_MSG_HISTORY } else { CHAT_RECALL_PER_MSG };
+    let per_msg_cap = if recall_all {
+        CHAT_RECALL_PER_MSG_HISTORY
+    } else {
+        CHAT_RECALL_PER_MSG
+    };
     let mut chat_recall: Vec<String> = Vec::new();
     let mut recall_budget = CHAT_RECALL_BUDGET;
     if messages.len() > 1 && (recall_all || !final_kws.is_empty()) {
-        for (i, m) in messages.iter().enumerate().take(messages.len().saturating_sub(1)) {
-            if m.role != "assistant" || m.content.trim().is_empty() { continue; }
+        for (i, m) in messages
+            .iter()
+            .enumerate()
+            .take(messages.len().saturating_sub(1))
+        {
+            if m.role != "assistant" || m.content.trim().is_empty() {
+                continue;
+            }
             if !recall_all {
                 let content_lower = m.content.to_lowercase();
-                let match_count = final_kws.iter()
+                let match_count = final_kws
+                    .iter()
                     .filter(|kw| content_lower.contains(&kw.to_lowercase()))
                     .count();
-                if match_count == 0 { continue; }
+                if match_count == 0 {
+                    continue;
+                }
             }
             let turn = (i + 1) / 2;
             let limit = recall_budget.min(per_msg_cap);
             let excerpt = truncate_text(&m.content, limit);
             recall_budget = recall_budget.saturating_sub(excerpt.chars().count());
             chat_recall.push(format!("【第{turn}轮回答片段】\n{excerpt}"));
-            if recall_budget == 0 { break; }
+            if recall_budget == 0 {
+                break;
+            }
         }
     }
     let recall_section = if chat_recall.is_empty() {
         String::new()
     } else {
-        format!("\n\n--- 对话回忆（来自历史回答，按关键词匹配） ---\n{}", chat_recall.join("\n\n"))
+        format!(
+            "\n\n--- 对话回忆（来自历史回答，按关键词匹配） ---\n{}",
+            chat_recall.join("\n\n")
+        )
     };
 
-    log::info!("[AI]   context assembled: strict={} docs_len={} context_chars={} recall={} mention_resolved={} mention_has_content={}", strict_docs, docs.len(), context.chars().count(), chat_recall.len(), mention_resolved.len(), mention_has_content);
+    log::info!(
+        "[AI]   context assembled: strict={} docs_len={} context_chars={} recall={} mention_resolved={} mention_has_content={}",
+        strict_docs,
+        docs.len(),
+        context.chars().count(),
+        chat_recall.len(),
+        mention_resolved.len(),
+        mention_has_content
+    );
     // 严格模式（仅依据文档）：范围内无命中时明确拒绝，而非让 LLM 自由发挥。
     if strict_docs {
         if !missing_mentions.is_empty() {
-            log::warn!("[AI] strict mode rejected: missing mentions={:?}", missing_mentions);
+            log::warn!(
+                "[AI] strict mode rejected: missing mentions={:?}",
+                missing_mentions
+            );
             return Err(format!("找不到引用文件: {}", missing_mentions.join(", ")));
         }
         if !mention_resolved.is_empty() && !mention_has_content {
@@ -2344,7 +2849,11 @@ fn assemble_conversation_prompt(
             return Err("引用文件无可用内容".into());
         }
         if context.trim().is_empty() {
-            log::warn!("[AI] strict mode rejected: empty context (all_hits={} docs={})", all_hits.len(), docs.len());
+            log::warn!(
+                "[AI] strict mode rejected: empty context (all_hits={} docs={})",
+                all_hits.len(),
+                docs.len()
+            );
             return Err("未在与当前范围匹配的文档中找到依据".into());
         }
     }
@@ -2354,7 +2863,11 @@ fn assemble_conversation_prompt(
     let material_note = if visible_nums.is_empty() {
         String::new()
     } else {
-        let list = visible_nums.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+        let list = visible_nums
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         format!("本轮提供材料编号：{}。", list)
     };
     let system = answer_system_prompt(&material_note, &context, &recall_section);
@@ -2362,9 +2875,11 @@ fn assemble_conversation_prompt(
     let mut user_msg = if messages.len() > 1 {
         let mut history_str = String::from("对话历史：\n");
         for m in messages.iter().take(last_n) {
-            history_str.push_str(&format!("[{}] {}\n",
+            history_str.push_str(&format!(
+                "[{}] {}\n",
                 if m.role == "user" { "用户" } else { "助手" },
-                truncate_text(&m.content, 2000)));
+                truncate_text(&m.content, 2000)
+            ));
         }
         format!("{}\n当前问题：{}", history_str, last_q)
     } else {
@@ -2382,55 +2897,69 @@ fn assemble_conversation_prompt(
         .take(20)
         .map(|h| h.file_id.as_str())
         .collect();
-    events.push(("retrieval_fingerprint".into(), serde_json::json!({
-        "search_query": search_q,
-        "channels": {
-            "bm25": bm25_returned,
-            "vector": vector_returned,
-            "chunk": chunk_returned,
-            "path": path_returned,
-        },
-        "pool": all_hits.len(),
-        "injected": docs.len(),
-        "top20": fingerprint_top,
-    })));
-    events.push(("context_assembled".into(), serde_json::json!({
-        "material_count": docs.len(),
-        "total_chars": context.chars().count(),
-        "strict_docs": strict_docs,
-        "truncated_to": max_context_chars,
-        // ── 组装诊断（2026-11-08，Step 0：只观测，不改行为）────────────────
-        // 此前只有 total_chars，出问题无法区分"材料不够""沿用翻倍""触顶丢件"。
-        "carried_count": history_files_with_content.len(),
-        "carried_chars": history_budget_used,
-        "injected": content_injected,
-        "dropped": content_hits.len().saturating_sub(inject_idx),
-        "skipped": inject_skipped,
-        "truncated": docs_chars > max_context_chars,
-    })));
+    events.push((
+        "retrieval_fingerprint".into(),
+        serde_json::json!({
+            "search_query": search_q,
+            "channels": {
+                "bm25": bm25_returned,
+                "vector": vector_returned,
+                "chunk": chunk_returned,
+                "path": path_returned,
+            },
+            "pool": all_hits.len(),
+            "injected": docs.len(),
+            "top20": fingerprint_top,
+        }),
+    ));
+    events.push((
+        "context_assembled".into(),
+        serde_json::json!({
+            "material_count": docs.len(),
+            "total_chars": context.chars().count(),
+            "strict_docs": strict_docs,
+            "truncated_to": max_context_chars,
+            // ── 组装诊断（2026-11-08，Step 0：只观测，不改行为）────────────────
+            // 此前只有 total_chars，出问题无法区分"材料不够""沿用翻倍""触顶丢件"。
+            "carried_count": history_files_with_content.len(),
+            "carried_chars": history_budget_used,
+            "injected": content_injected,
+            "dropped": content_hits.len().saturating_sub(inject_idx),
+            "skipped": inject_skipped,
+            "truncated": docs_chars > max_context_chars,
+        }),
+    ));
     // ── 提示词留痕（只读审计，2026-11-07） ────────────────────────────────
     // 提示词全部硬编码在源码里，用户看不到；一旦"答得怪"，无法区分是指令让它
     // 理解错、还是材料没给对。这里把**指令段**（system 头部 2000 字，材料在后）
     // 与**问题段**（user 首尾各 1000 字：头部是对话历史，尾部是当前问题）
     // 连同长度/摘要写进 ai_events，由「推理过程」里的「提示词」一栏展开查看。
     // 只读、不改行为，也不参与任何判断。
-    events.push(("prompt_snapshot".into(), serde_json::json!({
-        "system_chars": system.chars().count(),
-        "system_head": truncate_text(&system, PROMPT_SNAPSHOT_HEAD),
-        "system_digest": prompt_digest(&system),
-        "user_chars": user_msg.chars().count(),
-        "user_head": truncate_text(&user_msg, PROMPT_SNAPSHOT_TAIL),
-        "user_tail": tail_text(&user_msg, PROMPT_SNAPSHOT_TAIL),
-        "user_digest": prompt_digest(&user_msg),
-    })));
+    events.push((
+        "prompt_snapshot".into(),
+        serde_json::json!({
+            "system_chars": system.chars().count(),
+            "system_head": truncate_text(&system, PROMPT_SNAPSHOT_HEAD),
+            "system_digest": prompt_digest(&system),
+            "user_chars": user_msg.chars().count(),
+            "user_head": truncate_text(&user_msg, PROMPT_SNAPSHOT_TAIL),
+            "user_tail": tail_text(&user_msg, PROMPT_SNAPSHOT_TAIL),
+            "user_digest": prompt_digest(&user_msg),
+        }),
+    ));
     // 指代消解基于改写后的 search_q：代词已在改写中展开，避免规则管道二次误判歧义。
     let (clarify_note, clarify_candidates, clarify_slots, clarify_blocking) = {
         use crate::commands::clarify;
         let session_paths = prior_evidence_paths(&ctx, &session_id);
-        let current: Vec<(String, String)> =
-            evidence.iter().map(|e| (e.path.clone(), e.snippet.clone())).collect();
-        let conditions: Vec<(String, String)> =
-            scope.conditions.iter().map(|c| (c.kind.clone(), c.value.clone())).collect();
+        let current: Vec<(String, String)> = evidence
+            .iter()
+            .map(|e| (e.path.clone(), e.snippet.clone()))
+            .collect();
+        let conditions: Vec<(String, String)> = scope
+            .conditions
+            .iter()
+            .map(|c| (c.kind.clone(), c.value.clone()))
+            .collect();
         let mut ir = clarify::propose_ir(&search_q);
         // 我们已经把「他/她」确定绑定到上一轮的人物实体，就把这条绑定交给
         // clarify 引擎，否则它仍会把同一个代词判成"指代不明确"并追加提示
@@ -2445,12 +2974,19 @@ fn assemble_conversation_prompt(
         if let Some(r) = clarify_reply.as_ref() {
             for b in &r.bindings {
                 if !clarify::apply_binding(&mut ir, &b.surface, &b.value) {
-                    log::warn!("[AI]   clarify binding missed: surface={} value={}", b.surface, b.value);
+                    log::warn!(
+                        "[AI]   clarify binding missed: surface={} value={}",
+                        b.surface,
+                        b.value
+                    );
                 }
             }
         }
-        ir.constraints =
-            clarify::Constraints::from_scope(&scope.mention_files, &scope.mention_dirs, &conditions);
+        ir.constraints = clarify::Constraints::from_scope(
+            &scope.mention_files,
+            &scope.mention_dirs,
+            &conditions,
+        );
         let explicit_scope = ir.constraints.scope_items();
         let mut session_state = clarify::build_state(&session_paths, &current, &explicit_scope);
         for (value, stype) in clarify::question_entities(&search_q) {
@@ -2458,11 +2994,19 @@ fn assemble_conversation_prompt(
         }
         let grounding = clarify::build_grounding(&session_paths, &current, &explicit_scope);
         let resolution = clarify::resolve(&ir, &session_state, &grounding);
-        log::info!("[AI]   clarify ir={:?} verdict={:?}", ir, resolution.verdict);
+        log::info!(
+            "[AI]   clarify ir={:?} verdict={:?}",
+            ir,
+            resolution.verdict
+        );
         let blocking = clarify_is_blocking(&search_q, &resolution);
         let slots: Vec<ClarifySlot> = clarify::asks_from_resolution(&resolution)
             .into_iter()
-            .map(|a| ClarifySlot { surface: a.surface, stype: a.stype, options: a.options })
+            .map(|a| ClarifySlot {
+                surface: a.surface,
+                stype: a.stype,
+                options: a.options,
+            })
             .collect();
         // 提示文案按模式分叉：阻塞轮在等用户填槽，非阻塞轮已经把答案给出去了、
         // 只需说明"按谁答的"。候选列表不进文案（含 jieba 粘连碎片，会误导）。
@@ -2491,7 +3035,25 @@ fn assemble_conversation_prompt(
         super::rewrite::AnswerBasis::Both => "both",
         super::rewrite::AnswerBasis::Docs => "docs",
     };
-    Ok(PreparedConversation { system, user_msg, source_ids: source_ids_final, source_files: source_files_final, evidence, search_query: search_q, search_terms, basis: basis_tag.to_string(), clarify_note, clarify_candidates, clarify_slots, clarify_blocking, hits, events, total_match_count: all_hits.len(), has_evidence, visible_nums })
+    Ok(PreparedConversation {
+        system,
+        user_msg,
+        source_ids: source_ids_final,
+        source_files: source_files_final,
+        evidence,
+        search_query: search_q,
+        search_terms,
+        basis: basis_tag.to_string(),
+        clarify_note,
+        clarify_candidates,
+        clarify_slots,
+        clarify_blocking,
+        hits,
+        events,
+        total_match_count: all_hits.len(),
+        has_evidence,
+        visible_nums,
+    })
 }
 /// 是否应「只问不答」：指代未绑定 **且** 提问里没有任何具名实体 —— 无锚点可依时
 /// 硬答会用错误的案件作答（RAG_PIPELINE.md 所称"自信地答错"），不如先问清楚。
@@ -2499,10 +3061,12 @@ pub(super) fn clarify_is_blocking(q: &str, res: &crate::commands::clarify::Resol
     use crate::commands::clarify::{SlotOutcome, Verdict};
     res.verdict == Verdict::Ambiguous
         && crate::commands::clarify::question_entities(q).is_empty()
-        && res.outcomes.iter().any(|o| matches!(
-            o,
-            SlotOutcome::Ask { stype, .. } if stype == "case" || stype == "person"
-        ))
+        && res.outcomes.iter().any(|o| {
+            matches!(
+                o,
+                SlotOutcome::Ask { stype, .. } if stype == "case" || stype == "person"
+            )
+        })
 }
 
 /// Compose a turn's final text. A blocked clarification turn never ran the LLM, so
@@ -2557,8 +3121,15 @@ fn prompt_digest(s: &str) -> String {
 /// jieba-tokenize a retrieval query into matchable terms (len >= 2). Rewrites
 /// emit compound phrases (e.g. "不动产资料查询") that never appear verbatim.
 pub(super) fn query_terms(query: &str) -> Vec<String> {
-    let jieba = crate::search::schema::JIEBA.lock().unwrap_or_else(|e| e.into_inner());
-    jieba.cut(query, true).iter().map(|w| w.word.to_string()).filter(|w| w.chars().count() >= 2).collect()
+    let jieba = crate::search::schema::JIEBA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    jieba
+        .cut(query, true)
+        .iter()
+        .map(|w| w.word.to_string())
+        .filter(|w| w.chars().count() >= 2)
+        .collect()
 }
 
 /// Document/procedure type nouns that jieba mis-tags as proper nouns (「申请书」
@@ -2569,9 +3140,30 @@ pub(super) fn query_terms(query: &str) -> Vec<String> {
 /// 这是**sound-but-incomplete** 的前置排除：表内项确非主体，但表不可能全 →
 /// 漏掉的由 clarify（State/Grounding 计数）兜底。
 pub(crate) const DOC_TYPE_NOUNS: &[&str] = &[
-    "申请书", "通知书", "委托书", "判决书", "裁定书", "决定书", "起诉状", "上诉状",
-    "答辩状", "律师函", "情况说明", "公告", "传票", "证据", "合同", "协议",
-    "证明", "证书", "笔录", "清单", "目录", "模板", "样式", "回执",
+    "申请书",
+    "通知书",
+    "委托书",
+    "判决书",
+    "裁定书",
+    "决定书",
+    "起诉状",
+    "上诉状",
+    "答辩状",
+    "律师函",
+    "情况说明",
+    "公告",
+    "传票",
+    "证据",
+    "合同",
+    "协议",
+    "证明",
+    "证书",
+    "笔录",
+    "清单",
+    "目录",
+    "模板",
+    "样式",
+    "回执",
 ];
 
 /// Pick the citation preview from the passage that best matches the query
@@ -2595,18 +3187,29 @@ fn cited_excerpt_raw(text: &str, terms: &[String], max_chars: usize) -> String {
     while start < chars.len() {
         let end = (start + max_chars).min(chars.len());
         let window: String = chars[start..end].iter().collect();
-        let score: usize = terms.iter().map(|t| window.matches(t.as_str()).count()).sum();
+        let score: usize = terms
+            .iter()
+            .map(|t| window.matches(t.as_str()).count())
+            .sum();
         if score > best_score {
             best_score = score;
             best_start = start;
         }
-        if end == chars.len() { break; }
+        if end == chars.len() {
+            break;
+        }
         start += step;
     }
-    if best_score == 0 { return truncate_text(text, max_chars); }
+    if best_score == 0 {
+        return truncate_text(text, max_chars);
+    }
     let win_end = (best_start + max_chars).min(chars.len());
     let win: String = chars[best_start..win_end].iter().collect();
-    let byte_pos = terms.iter().filter_map(|t| win.find(t.as_str())).min().unwrap_or(0);
+    let byte_pos = terms
+        .iter()
+        .filter_map(|t| win.find(t.as_str()))
+        .min()
+        .unwrap_or(0);
     let char_off = win[..byte_pos].chars().count();
     let s = (best_start + char_off).saturating_sub(20);
     let e = (s + max_chars).min(chars.len());
@@ -2628,22 +3231,32 @@ pub(super) fn chunked_or_truncated_with_budget(
     char_budget: usize,
     hit_chunks: &[(usize, f32)],
 ) -> (String, Vec<(usize, usize)>) {
-    if char_budget == 0 { return (String::new(), Vec::new()); }
+    if char_budget == 0 {
+        return (String::new(), Vec::new());
+    }
     let text_full_chars = text.chars().count();
     // 原文超出预算 → 必然无法完整注入。给 LLM 显式标记"材料被截断"，
     // 避免它把注入的部分当作全文下结论（静默截断 → 可感知截断）。
     let truncated_note = if text_full_chars > char_budget {
-        format!("\n\n〔注：该材料过长，仅注入部分内容（共 {text_full_chars} 字，未全部展示），据此回答可能不完整。〕")
+        format!(
+            "\n\n〔注：该材料过长，仅注入部分内容（共 {text_full_chars} 字，未全部展示），据此回答可能不完整。〕"
+        )
     } else {
         String::new()
     };
     let head_span = (0usize, text_full_chars.min(char_budget));
     if text_full_chars <= char_budget {
-        return (format!("{}{}", truncate_text(text, char_budget), truncated_note), vec![head_span]);
+        return (
+            format!("{}{}", truncate_text(text, char_budget), truncated_note),
+            vec![head_span],
+        );
     }
     let chunks = crate::db::chunks::get_chunks(conn, md5).unwrap_or_default();
     if chunks.is_empty() {
-        return (format!("{}{}", truncate_text(text, char_budget), truncated_note), vec![head_span]);
+        return (
+            format!("{}{}", truncate_text(text, char_budget), truncated_note),
+            vec![head_span],
+        );
     }
     let mut packed: Vec<(String, (usize, usize))> = Vec::new();
     let mut used = 0usize;
@@ -2672,7 +3285,11 @@ pub(super) fn chunked_or_truncated_with_budget(
             return (String::new(), Vec::new());
         }
         let spans: Vec<(usize, usize)> = packed.iter().map(|(_, s)| *s).collect();
-        let body = packed.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n···\n");
+        let body = packed
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+            .join("\n···\n");
         (format!("{body}\n···\n{truncated_note}"), spans)
     };
     // 统一排序后打包。命中块不能无条件优先：查询含通用词时多数块都"命中"，
@@ -2693,12 +3310,17 @@ pub(super) fn chunked_or_truncated_with_budget(
     // 小预算文档里唯一的答案块（排名靠后的文档预算本就接近下限）。
     if char_budget >= HEAD_MIN_BUDGET
         && let Some(head) = chunks.first()
-        && !push(head, &mut used, &mut packed) {
-            return finish(packed);
-        }
+        && !push(head, &mut used, &mut packed)
+    {
+        return finish(packed);
+    }
     for chunk in order {
-        if chunk.chunk_index == 0 { continue; }
-        if !push(chunk, &mut used, &mut packed) { break; }
+        if chunk.chunk_index == 0 {
+            continue;
+        }
+        if !push(chunk, &mut used, &mut packed) {
+            break;
+        }
     }
     finish(packed)
 }
