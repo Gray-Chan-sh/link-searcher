@@ -24,6 +24,7 @@ use crate::webapi::state::ApiState;
 pub const KEY_ENABLED: &str = "web_api_enabled";
 pub const KEY_PORT: &str = "web_api_port";
 pub const KEY_TOKEN: &str = "web_api_token";
+pub const KEY_MCP_TOKEN: &str = "mcp_api_token";
 pub const KEY_BIND: &str = "web_api_bind";
 pub const KEY_DEV_MODE: &str = "web_api_dev_mode";
 
@@ -242,6 +243,37 @@ pub fn apply_token(app_state: &AppState, token: &str) -> Result<(), String> {
     if crate::webapi::session::clear(None) {
         log::info!("[WEBAPI-SESSION] token changed → session reset");
     }
+    Ok(())
+}
+
+/// Ensure a stable MCP read-only token exists in `config.json`.
+///
+/// Called once at startup (independent of whether the Web API is enabled) so the
+/// sidecar can always find it. Single authority: no `app_settings` copy.
+pub fn ensure_mcp_token() -> Result<String, String> {
+    let existing = crate::config::mcp_api_token();
+    let existing = existing.trim().to_string();
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    crate::config::set_mcp_api_token(&token)?;
+    log::info!("[MCP] mcp_api_token 已生成并写入 config.json");
+    Ok(token)
+}
+
+/// Rotate the MCP read-only token: write `config.json` first (authoritative),
+/// then update the in-memory auth state. If the file write fails nothing changes.
+pub fn apply_mcp_token(app_handle: &tauri::AppHandle, token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("mcp token cannot be empty".into());
+    }
+    crate::config::set_mcp_api_token(token)?;
+    if let Some(state) = app_handle.try_state::<auth::McpTokenState>() {
+        state.set(token.to_string());
+    }
+    log::info!("[MCP] 只读令牌已更新（写 config.json + 内存）");
     Ok(())
 }
 

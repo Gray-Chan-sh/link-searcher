@@ -88,6 +88,38 @@ fn default_dedupe_true() -> bool {
     true
 }
 
+/// 一个 jieba 子词的文档频率。
+#[derive(Debug, Clone, Serialize)]
+pub struct SubwordFreq {
+    pub word: String,
+    pub doc_freq: u64,
+}
+
+/// `check_terms` 的返回形状：完整词项 + 子词分开报告。
+#[derive(Debug, Clone, Serialize)]
+pub struct TermFreqDetail {
+    pub term: String,
+    pub exact_doc_freq: u64,
+    /// `exact` / `subwords` / `none`
+    pub mode: String,
+    pub subwords: Vec<SubwordFreq>,
+}
+
+/// jieba 子词（长度 ≥2、去重、保序、最多 8 个）。纯函数，便于单测。
+pub(crate) fn subwords_for_term(term: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    crate::search::schema::JIEBA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cut(term, false)
+        .iter()
+        .map(|t| t.word.to_lowercase())
+        .filter(|t| t.chars().count() >= 2)
+        .filter(|t| seen.insert(t.clone()))
+        .take(8)
+        .collect()
+}
+
 /// A single search hit returned to the frontend.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
@@ -160,8 +192,47 @@ impl SearcherWrap {
         tokens.iter().map(|t| self.raw_doc_freq(t)).max().unwrap_or(0)
     }
 
-    fn raw_doc_freq(&self, word: &str) -> u64 {
-        let schema = build_schema();
+    /// 检索词的**完整词项 + 子词**明细。
+    ///
+    /// `term_doc_freq` 被子词命中时返回最大 df；本方法把两者分开，避免把
+    /// "子词命中"误读成"完整短语存在"（MCP `check_terms` 使用）。
+    pub fn term_doc_freq_detail(&self, word: &str) -> TermFreqDetail {
+        let normalized = word.trim().to_lowercase();
+        let exact = if normalized.is_empty() {
+            0
+        } else {
+            self.raw_doc_freq(&normalized)
+        };
+        if exact > 0 || normalized.is_empty() {
+            return TermFreqDetail {
+                term: normalized,
+                exact_doc_freq: exact,
+                mode: if exact > 0 { "exact" } else { "none" }.to_string(),
+                subwords: Vec::new(),
+            };
+        }
+
+        let subwords: Vec<SubwordFreq> = subwords_for_term(&normalized)
+            .into_iter()
+            .map(|w| SubwordFreq {
+                doc_freq: self.raw_doc_freq(&w),
+                word: w,
+            })
+            .collect();
+        let mode = if subwords.is_empty() {
+            "none"
+        } else {
+            "subwords"
+        };
+        TermFreqDetail {
+            term: normalized,
+            exact_doc_freq: 0,
+            mode: mode.to_string(),
+            subwords,
+        }
+    }
+
+    fn raw_doc_freq(&self, word: &str) -> u64 {        let schema = build_schema();
         let Some(field) = schema.get_field("content").ok() else {
             return 0;
         };
@@ -201,7 +272,9 @@ impl SearcherWrap {
         log::debug!("[SEARCH] total={total}");
 
         // Determine limit for fetching: need enough to cover the requested page.
-        let limit = params.page * params.page_size;
+        // Validate centrally so HTTP / CLI / MCP share the same bounds.
+        let limit = crate::pagination::checked_search_window(params.page, params.page_size)
+            .map_err(TantivyError::InvalidArgument)?;
         if limit == 0 {
             return Ok(SearchResponse {
                 total: total as u64,

@@ -23,7 +23,6 @@ use serde::Serialize;
 use crate::webapi::auth;
 use crate::webapi::state::ApiState;
 use crate::webapi::static_files;
-
 #[derive(Serialize)]
 pub struct ApiError {
     pub error: String,
@@ -40,6 +39,55 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         (StatusCode::BAD_REQUEST, Json(self)).into_response()
     }
+}
+
+/// Deserialize an optional string list from a query parameter.
+///
+/// Accepts two wire formats (sidecar/WebUI use the first, older clients the second):
+/// - JSON array string: `["pdf","docx"]`
+/// - legacy comma-separated: `pdf,docx`
+///
+/// Items are trimmed, empties dropped, and duplicates removed (order preserved).
+pub(crate) fn deserialize_string_list<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    use serde::de::Error as _;
+
+    let raw = Option::<String>::deserialize(deserializer)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    let values: Vec<String> = if raw.starts_with('[') {
+        serde_json::from_str(raw).map_err(D::Error::custom)?
+    } else {
+        raw.split(',').map(str::to_string).collect()
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut cleaned = Vec::with_capacity(values.len());
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if seen.insert(value.to_string()) {
+            cleaned.push(value.to_string());
+        }
+    }
+    Ok(if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    })
 }
 
 /// 目录枚举的**越界防护**（Web API 入口层）。
@@ -115,6 +163,44 @@ mod tests {
         assert!(ensure_within_registered_roots(&conn, "D:/docs/deep").is_ok());
         assert!(ensure_within_registered_roots(&conn, r"E:\docs").is_err());
     }
+
+    #[derive(serde::Deserialize, Debug)]
+    struct ListQuery {
+        #[serde(default, deserialize_with = "super::deserialize_string_list")]
+        a: Option<Vec<String>>,
+    }
+
+    fn parse(json: serde_json::Value) -> Option<Vec<String>> {
+        serde_json::from_value::<ListQuery>(json).expect("query").a
+    }
+
+    #[test]
+    fn string_list_accepts_json_and_legacy_csv() {
+        assert_eq!(
+            parse(serde_json::json!({"a": "[\"pdf\",\"docx\"]"})),
+            Some(vec!["pdf".to_string(), "docx".to_string()])
+        );
+        assert_eq!(
+            parse(serde_json::json!({"a": "pdf, docx"})),
+            Some(vec!["pdf".to_string(), "docx".to_string()])
+        );
+        assert_eq!(parse(serde_json::json!({"a": ""})), None);
+        assert_eq!(parse(serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn string_list_handles_commas_inside_paths_via_json() {
+        assert_eq!(
+            parse(serde_json::json!({"a": "[\"D:\\\\a,b\",\"D:\\\\c\"]"})),
+            Some(vec![r"D:\a,b".to_string(), r"D:\c".to_string()])
+        );
+    }
+
+    #[test]
+    fn string_list_rejects_invalid_json_arrays() {
+        let err = serde_json::from_value::<ListQuery>(serde_json::json!({"a": "[\"pdf\""}));
+        assert!(err.is_err());
+    }
 }
 
 pub fn build_router(state: ApiState) -> Router {
@@ -143,6 +229,10 @@ pub fn build_router(state: ApiState) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::webapi::session::session_guard,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::webapi::auth::readonly_guard,
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

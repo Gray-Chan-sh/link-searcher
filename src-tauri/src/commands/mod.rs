@@ -9,6 +9,7 @@ pub mod helpers;
 pub mod index;
 pub mod lark;
 pub mod logs;
+pub mod mcp;
 pub mod performance;
 pub mod rerank;
 pub mod search;

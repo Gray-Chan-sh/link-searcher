@@ -1,3 +1,36 @@
+## 2026-11-29（第一百一十四轮）：MCP Server P1（六工具 + 只读令牌 + 字符窗口，不升版本）
+
+> 按 MCP Server v1.1.4 的 P1 范围落地。P0 的 debug-only 旧令牌/跳过 TLS 仍保留为仅
+> debug 可用，但默认路径已改为 **MCP 只读令牌 + 证书指纹固定**。
+
+- **MCP 专用只读令牌**：`config.json` 新增 `mcp_api_token`（启动时 `ensure_mcp_token`
+  生成，单一权威存储）；`McpTokenState` 供鉴权中间件读取；新增 `mcp_status` /
+  `regenerate_mcp_token` 命令（只返回“已生成”，不回传令牌）。`webapi/auth.rs` 同时接受
+  完整 Web token 与 MCP token，并标记 `ApiScope`。
+- **只读边界**：新增 `readonly_guard`——MCP token 仅允许回环来源（含 IPv4-mapped IPv6），
+  且仅放行 `/api/version`、`/api/search`、`/api/files`、`/api/files/{id}/text`、`/api/dirs`、
+  `/api/index/status`、`/api/ai/capabilities` 与 `POST /api/search/term-freq`；其余 403。
+  `session_guard` 对只读请求不刷新在线来源。
+- **数组参数修复**：`deserialize_string_list` 同时接受 JSON 数组字符串（新）与旧逗号分隔；
+  `SearchQuery` / `FileIdsQuery` 的 `dir_ids` / `dir_paths` / `ext_filter` 已接入；
+  `client.ts` 的数组参数改为 JSON 编码（同时修复数组被 `typeof === 'object'` 跳过的问题）。
+- **字符窗口**：`db::tracker::get_content_window` 用 SQLite `substr/length` 按 Unicode 码点
+  切片（不整文复制）；新增 `GET /api/files/{id}/text`，`file_id → 文件记录 → md5 → 窗口`，
+  路径取自文件记录（重复 md5 不会串文件）。
+- **检索词校验**：新增 `POST /api/search/term-freq` 与 `term_doc_freq_detail`，
+  完整词项与 jieba 子词分开返回（子词命中 ≠ 短语存在）。
+- **版本与分页**：`/api/version` 增加 `app_version` / `api_version=1` / `min_mcp_api=1`；
+  新增共享 `pagination` 模块，`query_file_list`、`search_handler`、`SearcherWrap::search`
+  统一校验 `page/page_size` 与窗口上限，移除静默 clamp。
+- **sidecar 六工具**：`search_documents`（单查询精确分页；多查询 RRF，窗口 ≤100、每查询
+  候选 ≤100、总候选 ≤400）、`read_document`、`list_libraries`、`list_files`、
+  `get_index_status`（默认不回传失败详情，开启后仅 basename + 脱敏错误）、`check_terms`。
+  新增确定性同义词/疑问词扩展（总查询 ≤4，超限报错）。
+- **TLS**：`tls::pinned_config` 固定 `data_dir/tls/cert.pem` 的 SHA-256 指纹并校验握手签名；
+  禁代理与重定向；`--selftest [--json]` 检查 `api_version`/索引/一次搜索。
+- 测试：sidecar 15 条单测；`webapi_http` 增加版本字段、数组参数、MCP 只读白名单与
+  `/text` 窗口断言；新增 `get_content_window` 码点窗口测试。
+
 ## 2026-11-25（第一百一十三轮）：MCP Server P0 技术验证（不升版本）
 
 > 按 MCP Server v1.1.4 方案的 P0 范围落地：**只新增 crate 与 workspace 配置**，

@@ -410,6 +410,11 @@ pub struct AppConfig {
     /// 用户可查看/分发。运行期由设置页 / Web 端修改（`set_web_api_token` 同步回写）。
     #[serde(default)]
     pub web_api_token: String,
+    /// MCP 专用**只读**令牌。与 `web_api_token` 分开：MCP sidecar 只拿它，
+    /// 鉴权中间件据此授予只读范围（见 `webapi::auth`）。
+    /// 空 = 尚未初始化：启动时生成并写回本文件。
+    #[serde(default)]
+    pub mcp_api_token: String,
     /// WebUI 对**外部设备**（手机 / 其它电脑）的基址，例如
     /// `https://100.101.102.101:8443`（Tailscale）或 `https://link.example.com`。
     /// 空 = 自动：飞书 bot 优先用 Tailscale 地址，其次本机默认路由的局域网 IP，
@@ -462,6 +467,7 @@ impl Default for AppConfig {
             pending_cleanup_dir: None,
             embed_plans: std::collections::HashMap::new(),
             web_api_token: String::new(),
+            mcp_api_token: String::new(),
             webui_base_url: String::new(),
             integrations: Integrations::default(),
             auto_update_models: false,
@@ -531,6 +537,32 @@ pub fn set_web_api_token(token: &str) -> Result<(), String> {
         return Ok(());
     }
     cfg.web_api_token = token.to_string();
+    write_config_file(&cfg)
+}
+
+/// Read the MCP read-only token from `config.json` (no migration/default fill).
+pub fn mcp_api_token() -> String {
+    let _g = lock_config();
+    read_config_file().mcp_api_token
+}
+
+/// Write the MCP read-only token back to `config.json`.
+///
+/// Single authority: the authentication middleware reads the in-memory
+/// [`crate::webapi::McpTokenState`], updated by [`crate::webapi::apply_mcp_token`].
+/// There is intentionally no `app_settings` copy (so `get_settings` cannot leak it).
+pub fn set_mcp_api_token(token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("mcp api token 不能为空".into());
+    }
+    let _g = lock_config();
+    let mut cfg = read_config_for_write()
+        .ok_or_else(|| "config.json 不可读，已放弃写入 mcp_api_token".to_string())?;
+    if cfg.mcp_api_token == token {
+        return Ok(());
+    }
+    cfg.mcp_api_token = token.to_string();
     write_config_file(&cfg)
 }
 
@@ -797,6 +829,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "pending_cleanup_dir",
     "embed_plans",
     "web_api_token",
+    "mcp_api_token",
     "webui_base_url",
     "integrations",
     "auto_update_models",

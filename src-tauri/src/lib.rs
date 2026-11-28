@@ -13,6 +13,7 @@ pub mod lark_setup;
 pub mod load;
 pub mod logs;
 pub mod maintenance;
+pub mod pagination;
 pub mod process;
 pub mod scanner;
 pub mod search;
@@ -64,6 +65,7 @@ use crate::commands::lark::{
     lark_self_check, set_lark_config,
 };
 use crate::commands::logs::{clear_logs, get_logs, list_session_logs, log_slow_invoke};
+use crate::commands::mcp::{mcp_selftest, mcp_status, regenerate_mcp_token, resolve_mcp_binary};
 use crate::commands::performance::{
     auto_optimize, detect_hardware, get_performance_profile, set_performance_tier,
 };
@@ -241,6 +243,10 @@ get_dir_children,
             set_autostart,
             web_session_status,
             web_session_logout,
+            mcp_status,
+            mcp_selftest,
+            resolve_mcp_binary,
+            regenerate_mcp_token,
             check_tesseract,
             list_ocr_engines,
             test_ocr_engine,
@@ -492,6 +498,15 @@ get_dir_children,
             );
 
             app.manage(app_state);
+
+            // MCP 只读令牌：启动即确保存在（与 Web API 是否启用无关），
+            // 鉴权中间件从管理状态读取，config.json 是唯一权威存储。
+            match webapi::ensure_mcp_token() {
+                Ok(token) => {
+                    app.manage(webapi::auth::McpTokenState::new(token));
+                }
+                Err(e) => log::error!("[MCP] 初始化 mcp_api_token 失败: {e}"),
+            }
 
             // 模型在线升级（默认只提示；设置里打开 auto_update_models 才静默升级）。
             // 延迟 30s 在后台跑，避免和启动扫描抢 CPU / 网络。

@@ -412,6 +412,72 @@ pub struct ExportedText {
     pub format: String,
 }
 
+pub(crate) const MAX_TEXT_OFFSET: usize = 5_000_000;
+pub(crate) const MAX_TEXT_LIMIT: usize = 20_000;
+
+/// 按字符窗口读取正文（MCP `read_document` 使用）。
+#[derive(Debug, Serialize)]
+pub struct TextWindow {
+    pub file_id: String,
+    pub path: String,
+    pub content: String,
+    pub offset: usize,
+    pub limit: usize,
+    pub returned: usize,
+    pub total_chars: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
+}
+
+/// `file_id` → 文件记录 → md5 → `content_index` 字符窗口。
+///
+/// 路径始终取自**文件记录**（不是内容行），因此多个文件共享同一 md5 时，
+/// 返回的仍是调用方请求的那条文件路径。
+pub(crate) fn read_text_window(
+    state: &AppState,
+    file_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<TextWindow, String> {
+    if offset > MAX_TEXT_OFFSET {
+        return Err(format!("offset 超出允许范围 (0..={MAX_TEXT_OFFSET})"));
+    }
+    if limit == 0 || limit > MAX_TEXT_LIMIT {
+        return Err(format!("limit 超出允许范围 (1..={MAX_TEXT_LIMIT})"));
+    }
+
+    let conn = state.db.get().map_err(|e| format!("db error: {e}"))?;
+    let rec = db::tracker::get_file_by_id(&conn, file_id)
+        .map_err(|e| format!("query error: {e}"))?
+        .ok_or_else(|| "file not found".to_string())?;
+    if rec.status != "active" {
+        return Err("文件已删除或不可用".to_string());
+    }
+    let md5 = rec
+        .md5
+        .clone()
+        .ok_or_else(|| "文件尚未提取正文".to_string())?;
+
+    let (content, total_chars) = db::tracker::get_content_window(&conn, &md5, offset, limit)
+        .map_err(|e| format!("query error: {e}"))?
+        .ok_or_else(|| "内容索引缺失，请重新索引该文件".to_string())?;
+
+    let returned = content.chars().count();
+    let next = offset.saturating_add(returned);
+    let truncated = next < total_chars;
+    Ok(TextWindow {
+        file_id: rec.id,
+        path: rec.path,
+        content,
+        offset,
+        limit,
+        returned,
+        total_chars,
+        truncated,
+        next_offset: truncated.then_some(next),
+    })
+}
+
 /// 单文件导出的实际实现（桌面命令与 Web 路由共用）。
 ///
 /// * `raw`    —— 纯正文（与 `content_index.text_content` 逐字节相同）
@@ -836,9 +902,8 @@ pub(crate) fn query_file_list(
     quality: Option<&str>,
     quality_max_score: Option<f64>,
 ) -> Result<FileListResponse, String> {
-    let ps = page_size.clamp(1, 1000);
-    let p = page.max(1);
-    let offset = (p - 1) * ps;
+    let ps = page_size;
+    let offset = crate::pagination::checked_offset(page, ps)?;
 
     // deleted 视图查看被扫描标记删除的记录（如目录瞬断误删），可据此恢复；
     // 其余筛选一律只看 active 文件。
@@ -960,7 +1025,7 @@ pub(crate) fn query_file_list(
     let items: Vec<FileItem> = rows.collect::<rusqlite::Result<_>>()
         .map_err(|e| format!("collect error: {e}"))?;
 
-    Ok(FileListResponse { items, total, page: p, page_size: ps })
+    Ok(FileListResponse { items, total, page, page_size: ps })
 }
 
 /// Shared logic: build a FilePreview from a DB FileRecord.

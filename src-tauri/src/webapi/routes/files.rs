@@ -38,6 +38,7 @@ pub fn router(_state: ApiState) -> Router<ApiState> {
         .route("/api/files/{id}/abs-path", get(abs_path_handler))
         .route("/api/files/{id}/preview", get(file_preview_handler))
         .route("/api/files/{id}/export", get(file_export_handler))
+        .route("/api/files/{id}/text", get(file_text_handler))
         .route("/api/files/browse", get(files_browse_handler))
         .route("/api/dir-entries", get(dir_entries_handler))
         .route("/api/files/download", post(desktop_only_stub))
@@ -395,6 +396,30 @@ async fn file_preview_handler(
 pub struct ExportQuery {
     /// `raw`（默认）或 `tagged`
     pub format: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct TextQuery {
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /api/files/{id}/text?offset=&limit=`
+///
+/// 字符窗口读取（MCP `read_document`）：不返回全文，SQLite 按 Unicode 码点切片。
+async fn file_text_handler(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<TextQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let app_state = state.app_handle.state::<AppState>();
+    let offset = q.offset.unwrap_or(0);
+    let limit = q.limit.unwrap_or(6000);
+    let window = files::read_text_window(&app_state, &id, offset, limit)
+        .map_err(|error| ApiError { error })?;
+    serde_json::to_value(window)
+        .map(Json)
+        .map_err(|e| ApiError { error: e.to_string() })
 }
 
 async fn file_export_handler(

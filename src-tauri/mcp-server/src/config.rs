@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct AppConfigView {
     pub mcp_api_token: Option<String>,
     pub web_api_token: Option<String>,
+    pub data_dir: Option<PathBuf>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -31,6 +32,7 @@ pub fn load() -> Result<AppConfigView, String> {
             return Ok(AppConfigView {
                 mcp_api_token: None,
                 web_api_token: None,
+                data_dir: None,
             });
         }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -43,11 +45,35 @@ pub fn load() -> Result<AppConfigView, String> {
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
     };
+    let data_dir = value
+        .get("data_dir")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
 
     Ok(AppConfigView {
         mcp_api_token: string_of("mcp_api_token"),
         web_api_token: string_of("web_api_token"),
+        data_dir,
     })
+}
+
+/// Default data directory, mirroring the main app (`dirs::data_local_dir()/link-searcher`).
+pub fn default_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("link-searcher")
+}
+
+pub fn resolved_data_dir(cfg: &AppConfigView) -> PathBuf {
+    cfg.data_dir
+        .clone()
+        .unwrap_or_else(default_data_dir)
+}
+
+pub fn tls_cert_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("tls").join("cert.pem")
 }
 
 #[cfg(test)]

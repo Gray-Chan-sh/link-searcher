@@ -26,6 +26,14 @@ pub struct Args {
     #[arg(long, env = "RUST_LOG", default_value = "warn")]
     pub log_level: String,
 
+    /// Run connectivity/compatibility checks and exit (no MCP loop).
+    #[arg(long)]
+    pub selftest: bool,
+
+    /// Machine-readable selftest output.
+    #[arg(long)]
+    pub json: bool,
+
     /// P0 only: allow the existing `web_api_token` from config.json.
     /// Debug builds only; release builds do not recognise this flag.
     #[cfg(debug_assertions)]

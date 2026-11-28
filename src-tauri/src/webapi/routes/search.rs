@@ -1,8 +1,7 @@
 use axum::{
     extract::{Query, State},
-    response::Json,
     routing::{get, post},
-    Router,
+    Json, Router,
 };
 use serde::Deserialize;
 use tauri::Manager;
@@ -21,8 +20,11 @@ pub struct SearchQuery {
     pub page: usize,
     #[serde(default = "default_page_size")]
     pub page_size: usize,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub dir_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub dir_paths: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub ext_filter: Option<Vec<String>>,
     pub date_from: Option<i64>,
     pub date_to: Option<i64>,
@@ -43,6 +45,7 @@ pub fn router(_state: ApiState) -> Router<ApiState> {
         .route("/api/search/paths", get(search_paths_handler))
         .route("/api/search/tree-prune", get(tree_prune_handler))
         .route("/api/search/file-ids", get(file_ids_handler))
+        .route("/api/search/term-freq", post(term_freq_handler))
         .route("/api/search/refine", post(refine_handler))
         .route("/api/search/history", get(history_handler).delete(clear_history_handler))
         .route("/api/search/export", post(export_handler))
@@ -55,6 +58,10 @@ async fn search_handler(
     Query(params): Query<SearchQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let app_state = state.app_handle.state::<AppState>();
+
+    if let Err(e) = crate::pagination::checked_search_window(params.page, params.page_size) {
+        return Err(ApiError { error: e });
+    }
 
     // Resolve dir_paths to file_ids via SQLite path prefix matching.
     let file_ids: Option<Vec<String>> = if let Some(paths) = &params.dir_paths {
@@ -232,8 +239,11 @@ async fn browse_types_handler(
 #[derive(Deserialize)]
 pub struct FileIdsQuery {
     pub q: String,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub dir_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub dir_paths: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "super::deserialize_string_list")]
     pub ext_filter: Option<Vec<String>>,
     pub semantic: Option<bool>,
 }
@@ -254,6 +264,59 @@ async fn file_ids_handler(
     .await
     .map_err(|e| ApiError { error: e })?;
     Ok(Json(ids))
+}
+
+#[derive(Deserialize)]
+pub struct TermFreqBody {
+    pub terms: Vec<String>,
+}
+
+/// 校验检索词是否真实存在于正文索引中（只读）。
+///
+/// 返回**完整词项**与 jieba 子词两段；子词命中不代表完整短语存在。
+async fn term_freq_handler(
+    State(state): State<ApiState>,
+    Json(body): Json<TermFreqBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if body.terms.is_empty() || body.terms.len() > 20 {
+        return Err(ApiError {
+            error: "terms must contain 1..=20 items".into(),
+        });
+    }
+    let mut cleaned = Vec::with_capacity(body.terms.len());
+    for term in body.terms {
+        let term = term.trim();
+        if term.is_empty() {
+            continue;
+        }
+        if term.chars().count() > 64 {
+            return Err(ApiError {
+                error: "term must be at most 64 characters".into(),
+            });
+        }
+        cleaned.push(term.to_string());
+    }
+    if cleaned.is_empty() {
+        return Err(ApiError {
+            error: "terms must contain at least one non-empty item".into(),
+        });
+    }
+
+    let app_state = state.app_handle.state::<AppState>();
+    let mgr = app_state.index_manager.read().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
+    let reader = mgr.reader().map_err(|e| ApiError {
+        error: e.to_string(),
+    })?;
+    let searcher = SearcherWrap::new(reader.clone(), mgr.index().as_ref().clone());
+    drop(mgr);
+
+    let details: Vec<_> = cleaned
+        .iter()
+        .map(|term| searcher.term_doc_freq_detail(term))
+        .collect();
+    Ok(Json(serde_json::json!({ "terms": details })))
 }
 
 #[derive(Deserialize)]

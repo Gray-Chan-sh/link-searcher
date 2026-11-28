@@ -213,8 +213,18 @@ pub async fn session_guard(
     req: Request,
     next: Next,
 ) -> Response {
-    let app_state = state.app_handle.state::<AppState>();
+    let read_only = req.extensions().get::<crate::webapi::auth::ApiScope>()
+        == Some(&crate::webapi::auth::ApiScope::ReadOnly);
     let ip = normalize_ip(&addr.ip().to_string());
+
+    let mut req = req;
+    req.extensions_mut().insert(ClientIp(ip.clone()));
+    if read_only {
+        // MCP calls must not replace the human WebUI's "last active source".
+        return next.run(req).await;
+    }
+
+    let app_state = state.app_handle.state::<AppState>();
     let timeout = timeout_from_db(&app_state);
     drop(app_state);
 
@@ -223,8 +233,6 @@ pub async fn session_guard(
             "[WEBAPI-SESSION] 多来源同时在线（{previous_ip} → {ip}）：阶段四起不再排他，照常放行"
         );
     }
-    let mut req = req;
-    req.extensions_mut().insert(ClientIp(ip));
     next.run(req).await
 }
 

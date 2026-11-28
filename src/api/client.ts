@@ -26,13 +26,16 @@ function buildQuery(args: InvokeArgs, paramMap?: Record<string, string>): string
   const parts: string[] = [];
   for (const [k, v] of Object.entries(args)) {
     if (v === undefined || v === null) continue;
-    if (k === 'scope' || k === 'session' || typeof v === 'object') continue;
+    if (k === 'scope' || k === 'session') continue;
     const mappedKey = paramMap?.[k] ?? k;
     if (Array.isArray(v)) {
-      if (v.length > 0) parts.push(`${mappedKey}=${v.join(',')}`);
-    } else {
-      parts.push(`${mappedKey}=${encodeURIComponent(String(v))}`);
+      // JSON array string: safe for paths containing commas; the server also
+      // accepts the legacy comma-separated form.
+      if (v.length > 0) parts.push(`${mappedKey}=${encodeURIComponent(JSON.stringify(v))}`);
+      continue;
     }
+    if (typeof v === 'object') continue;
+    parts.push(`${mappedKey}=${encodeURIComponent(String(v))}`);
   }
   return parts.length ? '?' + parts.join('&') : '';
 }

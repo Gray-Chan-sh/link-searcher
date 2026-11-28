@@ -271,6 +271,39 @@ pub fn get_content(conn: &Connection, md5: &str) -> Result<Option<String>> {
     Ok(rows.next().transpose()?)
 }
 
+/// Read a character window from the cached full text.
+///
+/// SQLite's `substr` / `length` operate on **characters** for TEXT columns, so
+/// CJK/emoji are never split at a UTF-8 byte boundary. Returns
+/// `(window, total_chars)`; `None` when the md5 has no content row.
+pub fn get_content_window(
+    conn: &Connection,
+    md5: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Option<(String, usize)>> {
+    let start = i64::try_from(offset)
+        .ok()
+        .and_then(|o| o.checked_add(1))
+        .ok_or_else(|| anyhow::anyhow!("offset too large"))?;
+    let len = i64::try_from(limit).map_err(|_| anyhow::anyhow!("limit too large"))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT substr(text_content, ?2, ?3), length(text_content) \
+         FROM content_index WHERE md5 = ?1",
+    )?;
+    let mut rows = stmt.query_map(rusqlite::params![md5, start, len], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    match rows.next() {
+        Some(row) => {
+            let (text, total) = row?;
+            Ok(Some((text, total.max(0) as usize)))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Batch `get_content`: one query for a list of md5s, returning entries in
 /// input order (None when a hash has no cached text).
 pub fn get_contents(conn: &Connection, md5s: &[String]) -> Result<Vec<Option<String>>> {
@@ -311,5 +344,45 @@ pub fn get_content_ocr_used(conn: &Connection, md5: &str) -> Result<bool> {
         Ok(v) => Ok(v != 0),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_content_window;
+
+    fn db_with_text(text: &str) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+        crate::db::init_db(&conn).expect("schema");
+        conn.execute(
+            "INSERT INTO content_index (md5, text_content, indexed_at, char_count) \
+             VALUES ('m1', ?1, 0, ?2)",
+            rusqlite::params![text, text.chars().count() as i64],
+        )
+        .expect("insert content");
+        conn
+    }
+
+    /// `offset=0` maps to SQLite's 1-based `substr` start of 1.
+    #[test]
+    fn window_is_character_based_and_zero_offset_is_one_based() {
+        let conn = db_with_text("你好🙂世界");
+        let (w, total) = get_content_window(&conn, "m1", 0, 2).unwrap().unwrap();
+        assert_eq!((w.as_str(), total), ("你好", 5));
+
+        let (w, total) = get_content_window(&conn, "m1", 2, 2).unwrap().unwrap();
+        assert_eq!((w.as_str(), total), ("🙂世", 5));
+
+        let (w, total) = get_content_window(&conn, "m1", 10, 2).unwrap().unwrap();
+        assert_eq!((w.as_str(), total), ("", 5));
+
+        let (w, total) = get_content_window(&conn, "m1", 0, 20).unwrap().unwrap();
+        assert_eq!((w.as_str(), total), ("你好🙂世界", 5));
+    }
+
+    #[test]
+    fn window_missing_md5_is_none() {
+        let conn = db_with_text("x");
+        assert!(get_content_window(&conn, "missing", 0, 10).unwrap().is_none());
     }
 }

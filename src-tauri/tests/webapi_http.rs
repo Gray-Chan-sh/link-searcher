@@ -63,6 +63,7 @@ impl Drop for TempDir {
 /// 鉴权中间件从 `app_settings['web_api_token']` 读取（生产由 `resolve_token`
 /// 在启动时写入），因此测试也必须把它写进 DB。
 const TEST_TOKEN: &str = "test-token-abc123";
+const TEST_MCP_TOKEN: &str = "test-mcp-token-def456";
 
 /// 起一台只监听 127.0.0.1 的 axum 服务器（明文 HTTP，测试无需 TLS），
 /// 返回 (地址, 关停信号, 线程句柄)。路由与生产环境完全一致。
@@ -78,6 +79,20 @@ fn spawn_api_server(tmp: &TempDir) -> (SocketAddr, tokio::sync::oneshot::Sender<
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)",
             rusqlite::params!["web_api_token", TEST_TOKEN],
+        )
+        .unwrap();
+        // A tiny indexed document for `/api/files/{id}/text` + array-param tests.
+        conn.execute(
+            "INSERT INTO file_tracking \
+             (id, path, file_ext, dir_id, mtime, size, md5, status, indexed, created_at, updated_at) \
+             VALUES ('f1', 'docs/窗口测试.pdf', 'pdf', 'd1', 0, 12, 'm1', 'active', 1, 0, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO content_index (md5, text_content, indexed_at, char_count) \
+             VALUES ('m1', '你好🙂世界', 0, 5)",
+            [],
         )
         .unwrap();
     }
@@ -112,6 +127,9 @@ fn spawn_api_server(tmp: &TempDir) -> (SocketAddr, tokio::sync::oneshot::Sender<
     // 具体类型 `AppHandle<Wry>`，MockRuntime 的 handle 类型不匹配。
     let app = tauri::Builder::default()
         .manage(app_state)
+        .manage(link_searcher_lib::webapi::auth::McpTokenState::new(
+            TEST_MCP_TOKEN.to_string(),
+        ))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("failed to build mock tauri app");
 
@@ -540,6 +558,54 @@ fn main() {
         Some(r#"{"open_id":""}"#),
     );
     assert_eq!(status, 400, "empty open_id must be 400: {body}");
+
+    // ── 10. 版本字段 + 数组参数 + MCP 只读令牌 ──────────────────────────
+    let (status, body) = request(addr, "GET", "/api/version", Some(good));
+    assert_eq!(status, 200, "version must be reachable");
+    let v = json(&body);
+    assert_eq!(v["api_version"], 1, "api_version must be 1");
+    assert_eq!(v["min_mcp_api"], 1, "min_mcp_api must be 1");
+    assert!(v["app_version"].is_string(), "app_version must be present");
+
+    // 旧 400 bug 的回归：逗号与 JSON 数组都必须能解析（索引为空也应 200）。
+    for path in [
+        "/api/search?q=x&page_size=1&ext_filter=pdf",
+        "/api/search?q=x&page_size=1&ext_filter=%5B%22pdf%22%5D",
+        "/api/search?q=x&page_size=1&dir_ids=d1",
+    ] {
+        let (status, body) = request(addr, "GET", path, Some(good));
+        assert_eq!(status, 200, "{path} must parse arrays: {body}");
+    }
+
+    // MCP 只读令牌：允许白名单，拒绝越权。
+    let (status, body) = request(
+        addr,
+        "GET",
+        "/api/files/f1/text?offset=0&limit=2",
+        Some(TEST_MCP_TOKEN),
+    );
+    assert_eq!(status, 200, "read-only text endpoint must be allowed: {body}");
+    let v = json(&body);
+    assert_eq!(v["content"], "你好");
+    assert_eq!(v["total_chars"], 5);
+
+    let (status, body) = request_with_body(
+        addr,
+        "POST",
+        "/api/search/term-freq",
+        Some(TEST_MCP_TOKEN),
+        Some(r#"{"terms":["窗口"]}"#),
+    );
+    assert_eq!(status, 200, "term-freq must be allowed for MCP token: {body}");
+
+    for (method, path) in [
+        ("GET", "/api/settings"),
+        ("GET", "/api/files/f1/abs-path"),
+        ("POST", "/api/scan/trigger"),
+    ] {
+        let (status, _) = request(addr, method, path, Some(TEST_MCP_TOKEN));
+        assert_eq!(status, 403, "{method} {path} must be 403 for MCP token");
+    }
 
     // 收尾：清会话 + 关停服务器
     link_searcher_lib::webapi::session::clear(None);

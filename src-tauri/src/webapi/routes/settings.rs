@@ -27,6 +27,9 @@ async fn version_handler() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "hash": env!("GIT_VERSION"),
         "time": env!("GIT_COMMIT_TIME"),
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "api_version": 1,
+        "min_mcp_api": 1,
     }))
 }
 

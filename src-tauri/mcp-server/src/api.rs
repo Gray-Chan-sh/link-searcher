@@ -1,12 +1,13 @@
 use std::io::Read;
-#[cfg(debug_assertions)]
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// Upper bound for a search/list response body. P0 only uses search.
+/// Upper bound for a search/list response body.
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Text windows are small; a tighter cap avoids buffering surprises.
+const MAX_TEXT_BODY_BYTES: usize = 1024 * 1024;
 /// Error bodies are small; never buffer an unbounded error page.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
@@ -31,16 +32,11 @@ impl std::fmt::Display for ApiError {
                 "[鉴权失败] MCP 令牌与应用不一致；请重新生成令牌后重启 MCP 客户端"
             ),
             ApiError::Business(msg) => write!(f, "[业务错误] {msg}"),
-            ApiError::Forbidden => {
-                write!(f, "[权限不足] 只读令牌访问了白名单之外的接口")
+            ApiError::Forbidden => write!(f, "[权限不足] 只读令牌访问了白名单之外的接口"),
+            ApiError::RouteMissing => {
+                write!(f, "[路由不存在] sidecar 与主程序版本不匹配，请升级对应组件")
             }
-            ApiError::RouteMissing => write!(
-                f,
-                "[路由不存在] sidecar 与主程序版本不匹配，请升级对应组件"
-            ),
-            ApiError::Server(code, detail) => {
-                write!(f, "[服务错误] HTTP {code}: {detail}")
-            }
+            ApiError::Server(code, detail) => write!(f, "[服务错误] HTTP {code}: {detail}"),
             ApiError::Redirect(code) => {
                 write!(f, "[重定向被拒绝] HTTP {code}（不跟随重定向）")
             }
@@ -53,9 +49,7 @@ impl std::fmt::Display for ApiError {
                 "[响应过大] 应用返回的内容超过 {} MiB；请缩小查询范围",
                 MAX_BODY_BYTES / (1024 * 1024)
             ),
-            ApiError::Protocol(msg) => {
-                write!(f, "[版本不匹配] 无法解析应用响应：{msg}")
-            }
+            ApiError::Protocol(msg) => write!(f, "[版本不匹配] 无法解析应用响应：{msg}"),
         }
     }
 }
@@ -72,7 +66,7 @@ pub struct SearchQuery {
     pub sort_order: String,
 }
 
-#[derive(Debug, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SearchHit {
     pub file_id: String,
     pub file_name: String,
@@ -88,7 +82,7 @@ pub struct SearchHit {
     pub duplicate_paths: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SearchResponse {
     pub total: u64,
     pub page: usize,
@@ -99,60 +93,251 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DirEntry {
+    pub id: String,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DirsResponse {
+    pub dirs: Vec<DirEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FileItem {
+    pub file_id: String,
+    pub file_name: String,
+    pub rel_path: String,
+    pub file_ext: String,
+    pub indexed: i64,
+    pub file_size: u64,
+    pub mtime: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub quality_score: Option<f64>,
+    #[serde(default)]
+    pub char_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FileListResponse {
+    pub items: Vec<FileItem>,
+    pub page: usize,
+    pub page_size: usize,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TextWindow {
+    pub file_id: String,
+    pub path: String,
+    pub content: String,
+    pub offset: usize,
+    pub limit: usize,
+    pub returned: usize,
+    pub total_chars: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SubwordFreq {
+    pub word: String,
+    pub doc_freq: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TermFreqDetail {
+    pub term: String,
+    pub exact_doc_freq: u64,
+    pub mode: String,
+    #[serde(default)]
+    pub subwords: Vec<SubwordFreq>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TermFreqResponse {
+    pub terms: Vec<TermFreqDetail>,
+}
+
+pub struct ListFilesQuery {
+    pub filter: Option<String>,
+    pub ext: Option<String>,
+    pub search: Option<String>,
+    pub sort: String,
+    pub order: String,
+    pub page: usize,
+    pub page_size: usize,
+}
+
 pub struct Api {
-    agent: ureq::Agent,
     base: String,
-    token: String,
+    agent: ureq::Agent,
+    token: RwLock<String>,
 }
 
 impl Api {
-    pub fn new(base: String, token: String, insecure_tls: bool) -> Self {
+    pub fn new(base: String, token: String, agent: ureq::Agent) -> Self {
         Self {
-            agent: build_agent(insecure_tls),
             base,
-            token,
+            agent,
+            token: RwLock::new(token),
         }
     }
 
-    pub fn search(&self, q: &SearchQuery) -> Result<SearchResponse, ApiError> {
-        let page = q.page.to_string();
-        let page_size = q.limit.to_string();
-        let semantic = if q.semantic { "true" } else { "false" };
-        let fuzzy = if q.fuzzy { "true" } else { "false" };
+    fn token(&self) -> String {
+        self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 
-        let request = self
-            .agent
-            .get(&format!("{}/api/search", self.base))
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .query("q", &q.query)
-            .query("page", &page)
-            .query("page_size", &page_size)
-            .query("semantic", semantic)
-            .query("fuzzy", fuzzy)
-            .query("sort", &q.sort)
-            .query("sort_order", &q.sort_order);
-
-        let response = match request.call() {
-            Ok(r) => r,
-            Err(ureq::Error::Status(code, r)) => return Err(map_status(code, r)),
-            Err(ureq::Error::Transport(t)) => {
-                return Err(ApiError::Transport(t.to_string()));
-            }
+    /// Reload the MCP token from config.json after a 401. Returns true if it changed.
+    fn refresh_token(&self) -> bool {
+        let Ok(cfg) = crate::config::load() else {
+            return false;
         };
-
-        // With `redirects(0)` ureq may return 3xx as a normal response; never
-        // follow it (the Authorization header must not leave this origin).
-        if (300..400).contains(&response.status()) {
-            return Err(ApiError::Redirect(response.status()));
+        let Some(next) = cfg.mcp_api_token.filter(|t| !t.trim().is_empty()) else {
+            return false;
+        };
+        let mut current = self.token.write().unwrap_or_else(|e| e.into_inner());
+        if *current == next {
+            return false;
         }
+        *current = next;
+        true
+    }
 
-        let body = read_capped(response, MAX_BODY_BYTES)?;
-        serde_json::from_str(&body).map_err(|e| {
-            ApiError::Protocol(format!(
-                "{e}（前 200 字符：{}）",
-                clip_chars(&body, 200)
-            ))
+    fn with_retry<T>(
+        &self,
+        call: impl Fn(&str) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let first = call(&self.token());
+        match first {
+            Err(ApiError::Auth) if self.refresh_token() => call(&self.token()),
+            other => other,
+        }
+    }
+
+    fn call_json(
+        &self,
+        method: &str,
+        path: &str,
+        pairs: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+        max_bytes: usize,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.with_retry(|token| {
+            let url = format!("{}{}", self.base, path);
+            let mut request = self
+                .agent
+                .request(method, &url)
+                .set("Authorization", &format!("Bearer {token}"));
+            for (key, value) in pairs {
+                request = request.query(key, value);
+            }
+            let response = match body {
+                Some(value) => {
+                    let payload = serde_json::to_string(value)
+                        .map_err(|e| ApiError::Protocol(e.to_string()))?;
+                    request
+                        .set("Content-Type", "application/json")
+                        .send_string(&payload)
+                }
+                None => request.call(),
+            };
+
+            let response = match response {
+                Ok(r) => r,
+                Err(ureq::Error::Status(code, r)) => return Err(map_status(code, r)),
+                Err(ureq::Error::Transport(t)) => {
+                    return Err(ApiError::Transport(t.to_string()));
+                }
+            };
+            if (300..400).contains(&response.status()) {
+                return Err(ApiError::Redirect(response.status()));
+            }
+            let text = read_capped(response, max_bytes)?;
+            serde_json::from_str(&text).map_err(|e| {
+                ApiError::Protocol(format!("{e}（前 200 字符：{}）", clip_chars(&text, 200)))
+            })
         })
+    }
+
+    pub fn search(&self, q: &SearchQuery) -> Result<SearchResponse, ApiError> {
+        let pairs = vec![
+            ("q", q.query.clone()),
+            ("page", q.page.to_string()),
+            ("page_size", q.limit.to_string()),
+            ("semantic", q.semantic.to_string()),
+            ("fuzzy", q.fuzzy.to_string()),
+            ("sort", q.sort.clone()),
+            ("sort_order", q.sort_order.clone()),
+        ];
+        let value = self.call_json("GET", "/api/search", &pairs, None, MAX_BODY_BYTES)?;
+        serde_json::from_value(value).map_err(|e| ApiError::Protocol(e.to_string()))
+    }
+
+    pub fn read_document(
+        &self,
+        file_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<TextWindow, ApiError> {
+        let path = format!("/api/files/{file_id}/text");
+        let pairs = vec![
+            ("offset", offset.to_string()),
+            ("limit", limit.to_string()),
+        ];
+        let value = self.call_json("GET", &path, &pairs, None, MAX_TEXT_BODY_BYTES)?;
+        serde_json::from_value(value).map_err(|e| ApiError::Protocol(e.to_string()))
+    }
+
+    pub fn list_libraries(&self) -> Result<DirsResponse, ApiError> {
+        let value = self.call_json("GET", "/api/dirs", &[], None, MAX_BODY_BYTES)?;
+        serde_json::from_value(value).map_err(|e| ApiError::Protocol(e.to_string()))
+    }
+
+    pub fn list_files(&self, q: &ListFilesQuery) -> Result<FileListResponse, ApiError> {
+        let mut pairs: Vec<(&str, String)> = vec![
+            ("sort", q.sort.clone()),
+            ("order", q.order.clone()),
+            ("page", q.page.to_string()),
+            ("page_size", q.page_size.to_string()),
+        ];
+        if let Some(filter) = &q.filter {
+            pairs.push(("filter", filter.clone()));
+        }
+        if let Some(ext) = &q.ext {
+            pairs.push(("ext", ext.clone()));
+        }
+        if let Some(search) = &q.search {
+            pairs.push(("search", search.clone()));
+        }
+        let value = self.call_json("GET", "/api/files", &pairs, None, MAX_BODY_BYTES)?;
+        serde_json::from_value(value).map_err(|e| ApiError::Protocol(e.to_string()))
+    }
+
+    pub fn index_status(&self) -> Result<serde_json::Value, ApiError> {
+        self.call_json("GET", "/api/index/status", &[], None, MAX_BODY_BYTES)
+    }
+
+    pub fn check_terms(&self, terms: &[String]) -> Result<TermFreqResponse, ApiError> {
+        let body = serde_json::json!({ "terms": terms });
+        let value = self.call_json(
+            "POST",
+            "/api/search/term-freq",
+            &[],
+            Some(&body),
+            MAX_BODY_BYTES,
+        )?;
+        serde_json::from_value(value).map_err(|e| ApiError::Protocol(e.to_string()))
+    }
+
+    pub fn version(&self) -> Result<serde_json::Value, ApiError> {
+        self.call_json("GET", "/api/version", &[], None, MAX_BODY_BYTES)
     }
 }
 
@@ -166,11 +351,7 @@ fn map_status(code: u16, response: ureq::Response) -> ApiError {
             let body = read_capped(response, MAX_ERROR_BODY_BYTES).unwrap_or_default();
             let detail = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| e.as_str())
-                        .map(str::to_string)
-                })
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
                 .unwrap_or_else(|| clip_chars(&body, 500));
             ApiError::Business(detail)
         }
@@ -203,14 +384,17 @@ fn clip_chars(s: &str, max: usize) -> String {
     out
 }
 
-/// P0-only insecure agent: accepts any certificate. Compiled in debug builds
-/// only; release builds always use the normal TLS configuration.
-fn build_agent(insecure_tls: bool) -> ureq::Agent {
+/// Build the HTTP agent.
+///
+/// - redirects disabled, environment proxies disabled (always);
+/// - `insecure_tls` is debug-only and exists for the P0 spike;
+/// - otherwise `tls_config` is the certificate-pinned config from [`crate::tls`].
+pub fn build_agent(insecure_tls: bool, tls_config: Option<Arc<rustls::ClientConfig>>) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new()
         .redirects(0)
         .try_proxy_from_env(false)
         .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(30));
+        .timeout_read(Duration::from_secs(60));
 
     #[cfg(debug_assertions)]
     let builder = if insecure_tls {
@@ -221,6 +405,8 @@ fn build_agent(insecure_tls: bool) -> ureq::Agent {
                 builder
             }
         }
+    } else if let Some(config) = tls_config {
+        builder.tls_config(config)
     } else {
         builder
     };
@@ -228,7 +414,10 @@ fn build_agent(insecure_tls: bool) -> ureq::Agent {
     #[cfg(not(debug_assertions))]
     let builder = {
         let _ = insecure_tls;
-        builder
+        match tls_config {
+            Some(config) => builder.tls_config(config),
+            None => builder,
+        }
     };
 
     builder.build()
