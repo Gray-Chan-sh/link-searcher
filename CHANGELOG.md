@@ -1,3 +1,25 @@
+## 2026-11-25（第一百一十三轮）：MCP Server P0 技术验证（不升版本）
+
+> 按 MCP Server v1.1.4 方案的 P0 范围落地：**只新增 crate 与 workspace 配置**，
+> 不修改主程序业务代码、不加入 `externalBin`、不改 CI。
+
+- **新增 `src-tauri/mcp-server` 成员 crate**（bin `link-searcher-mcp`，`src-tauri/Cargo.toml` 的
+  `workspace.members` 增加 `mcp-server`）：基于 `rmcp = 3.11.0` 的 stdio MCP 服务，P0 只暴露
+  `search_documents` 一个只读工具，复用现有 Web API（`GET /api/search`）。
+- **P0 安全约束**：Base URL 只接受 `https://127.0.0.1[:port]` / `https://[::1][:port]`（拒绝
+  `localhost`、userinfo、query/fragment、path）；始终禁代理与重定向；日志只写 stderr 且不记录
+  令牌；响应体按 4 MiB 上限读取。
+- **debug-only 开关**：`--dev-legacy-token`（允许读取现有 `web_api_token`）与
+  `--dev-insecure-tls`（仅 P0 跳过自签证书校验）只在 `debug_assertions` 下存在；release 构建
+  实测以 exit=2 拒绝这两个参数。P1 将改为 `mcp_api_token` + 证书指纹固定。
+- **真实链路验证**：对运行中的主程序完成 `initialize` → `tools/list` → `tools/call`
+  （`search_documents { query: "报告", limit: 3 }`），返回 3 条命中；stdout 为纯 JSON-RPC。
+- **P0 复核结论**：`/api/version` 当前只返回 `hash/time`（无 `api_version`）；
+  `ext_filter`/`dir_ids`（逗号与 JSON 数组两种写法）在当前服务端均返回 400，确认 P1 必须先修
+  数组参数解析；`/api/files` 实际返回 `items[].rel_path`（不是 `path`），P1 映射需按此实现。
+- 新增单测 6 条：Base URL 白名单、令牌优先级、令牌前缀校验、HTML 片段清洗、字符截断、
+  配置目录覆盖。
+
 ## 2026-11-14（第一百一十二轮）：oxlint 清零与并发闸门内存序加固（不升版本）
 
 > 完成 Phase 3 剩余 `oxlint` 警告与 `load.rs` 原子内存序调整。

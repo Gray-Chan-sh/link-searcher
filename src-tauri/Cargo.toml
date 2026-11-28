@@ -7,7 +7,7 @@
 # ⚠️ workspace 根**同时是 package** 时，`cargo build` / `cargo test` 默认**只作用于本包**，
 #    不会带上成员 crate。因此门禁命令必须显式加 `--workspace`，否则 `lark-gate` 的
 #    准入判定测试会静默不跑 —— 而那段策略是"仅私聊 + 白名单"的**唯一防线**（AGENTS.md 门禁）。
-members = ["lark-gate", "lark-bot"]
+members = ["lark-gate", "lark-bot", "mcp-server"]
 
 [package]
 name = "link-searcher"
