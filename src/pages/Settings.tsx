@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { listen } from '../api/client'
-import { confirm, alert, openDirectory } from '../utils/platform'
+import { confirm, alert, openDirectory, isTauri } from '../utils/platform'
 import { useSettings } from '../hooks/useSettings'
 import { usePersistentState } from '../hooks/usePersistentState'
 import { useTheme } from '../theme/useTheme'
@@ -11,7 +11,7 @@ import { checkBgeInstalled, checkRerankInstalled, getVersion, updateSettings } f
 import { useSettingsProviders } from '../hooks/useSettingsProviders'
 import { useSettingsBackup } from '../hooks/useSettingsBackup'
 import { useSettingsOcr } from '../hooks/useSettingsOcr'
-import { GeneralTab, DocsTab, IndexTab, AiTab, DepsTab, BackupTab, SystemTab, PerformanceTab, LarkTab } from '../components/settings'
+import { GeneralTab, DocsTab, IndexTab, AiTab, DepsTab, BackupTab, SystemTab, PerformanceTab, LarkTab, McpTab } from '../components/settings'
 import EmbeddingSwitchDialog from '../components/settings/EmbeddingSwitchDialog'
 
 export default function Settings() {
@@ -170,6 +170,7 @@ export default function Settings() {
           { id: 'backup', key: t('tab_backup') },
           { id: 'perf', key: t('tab_perf') },
           { id: 'integrations', key: t('tab_integrations') },
+          ...(isTauri() ? [{ id: 'mcp', key: 'MCP' }] : []),
           { id: 'system', key: t('tab_system') },
         ].map(tab => (
           <button
@@ -299,6 +300,8 @@ export default function Settings() {
         )}
 
         {activeTab === 'integrations' && <LarkTab />}
+
+        {activeTab === 'mcp' && isTauri() && <McpTab />}
 
         {activeTab === 'system' && (
           <SystemTab

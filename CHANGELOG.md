@@ -1,3 +1,22 @@
+## 2026-11-30（第一百一十五轮）：MCP Server P2（sidecar 打包 + 设置页，不升版本）
+
+> 按 MCP Server v1.1.4 的 P2 范围落地。Windows 安装包已实测；macOS / Linux 待对应
+> 平台执行同一矩阵（CI 已具备 sidecar 预构建步骤）。
+
+- **打包**：`scripts/build-sidecar.mjs` 改为构建 `lark-bot` + `link-searcher-mcp` 两个
+  独立 crate，并按 `<name>-<triple>` 复制；`tauri.conf.json` 的 `externalBin` 增加
+  `binaries/link-searcher-mcp`。
+- **CI**：`.github/workflows/ci.yml` 在 `cargo check/test` 之前安装 Node 并执行
+  `node scripts/build-sidecar.mjs`（`externalBin` 是编译期校验，缺文件会直接失败）。
+- **设置页「MCP」**（仅 Tauri）：状态（只读令牌、sidecar 路径/是否存在/版本/解析方式）、
+  客户端配置 JSON（可复制，不含令牌，非默认端口自动带 `LS_WEB_API_URL`）、运行自检、
+  重新生成只读令牌（确认后写 config + 内存）、Web API 关闭提示、隐私提示。
+- **Windows 打包验证**：`npm run tauri:build` 成功；release 目录与 MSI 管理安装解包中
+  `link-searcher-mcp.exe` 均与主程序同目录；release 应用启动后
+  `link-searcher-mcp --selftest --json` 通过（v1 / 19747/19941 / 搜索可用）。
+- **AppImage 路径**：P1 已实现 `resolve_mcp_binary` 复制到 `data_dir/mcp/<version>/`
+  的稳定副本；设置页展示解析后的实际路径。
+
 ## 2026-11-29（第一百一十四轮）：MCP Server P1（六工具 + 只读令牌 + 字符窗口，不升版本）
 
 > 按 MCP Server v1.1.4 的 P1 范围落地。P0 的 debug-only 旧令牌/跳过 TLS 仍保留为仅

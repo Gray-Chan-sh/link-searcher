@@ -28,7 +28,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/lark-bot"],
+    "externalBin": ["binaries/lark-bot", "binaries/link-searcher-mcp"],
     "macOS": {
       "infoPlist": "Info.plist"
     },
