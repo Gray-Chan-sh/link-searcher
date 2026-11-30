@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "sidecar": "node scripts/build-sidecar.mjs",
     "sidecar:release": "node scripts/build-sidecar.mjs --release",
+    "verify:sidecar": "node scripts/verify-sidecar-bundles.mjs",
     "predev": "npm run sidecar",
     "prebuild": "npm run sidecar:release",
     "lint": "oxlint",

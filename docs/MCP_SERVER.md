@@ -228,7 +228,7 @@ sidecar 日志全部写 stderr（stdout 是 JSON-RPC 协议流），默认 `warn
 
 ---
 
-## 8. 平台差异
+## 8. 平台差异与打包验证
 
 | 平台 | 已验证 | 说明 |
 |---|---|---|
@@ -236,6 +236,23 @@ sidecar 日志全部写 stderr（stdout 是 JSON-RPC 协议流），默认 `warn
 | macOS | ⏳ | 需验证 `Contents/MacOS` 嵌套二进制签名/公证 |
 | Linux deb/rpm | ⏳ | 主程序同目录 |
 | Linux AppImage | ⏳ | 首次解析时复制到 `data_dir/mcp/<version>/` |
+
+在对应平台构建后，用一条命令检查 sidecar 是否真的进了安装包：
+
+```bash
+npm run tauri:build -- --target <triple> --no-bundle   # 仅构建可执行文件（可选）
+npm run tauri:build -- --target <triple>
+npm run verify:sidecar -- --target <triple>
+```
+
+`verify-sidecar-bundles.mjs` 会检查：
+
+- release 目录中 sidecar 与主程序同目录且非空；
+- macOS：`.app/Contents/MacOS/link-searcher-mcp` 存在且可执行；
+- Linux：`.deb` / `.rpm` 内含 `/usr/bin/link-searcher-mcp`；AppImage 解包后含 `usr/bin/link-searcher-mcp`；
+- Windows：MSI/NSIS 安装包存在（release 目录 sidecar 已检查）。
+
+Windows 本机已通过；macOS / Linux 需要在对应平台执行（或加入 release CI）。
 
 ---
 

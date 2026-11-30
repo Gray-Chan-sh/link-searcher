@@ -1,3 +1,15 @@
+## 2026-11-30（第一百一十七轮）：MCP 跨平台打包校验与 LM Studio 配置验收（不升版本）
+
+- **跨平台 sidecar 校验脚本** `scripts/verify-sidecar-bundles.mjs`（`npm run verify:sidecar`）：
+  检查 release 目录 sidecar、macOS `.app/Contents/MacOS`、Linux deb/rpm 的
+  `/usr/bin/link-searcher-mcp`、AppImage 解包后的 `usr/bin`，以及 Windows MSI/NSIS 安装包。
+  Windows 已通过；macOS / Linux 在对应平台执行。
+- **LM Studio 真实客户端配置验收**：本机 `%USERPROFILE%\.lmstudio\mcp.json` 加入
+  `link-searcher` 服务（已备份原文件）；重启 LM Studio 后
+  `.internal/last-synced-mcp-state.json` 已同步该服务配置。实际工具调用仍需在客户端内
+  选择支持 tool use 的模型并对话（未自动化）。
+- **文档**：`docs/MCP_SERVER.md` 增加平台打包校验命令与检查范围。
+
 ## 2026-11-30（第一百一十六轮）：MCP Server P3（stdio e2e + 文档，不升版本）
 
 > 按 MCP Server v1.1.4 的 P3 范围落地：补真实进程 stdio 端到端测试、用户/架构文档，

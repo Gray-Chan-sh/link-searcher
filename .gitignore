@@ -69,6 +69,7 @@ scripts/*
 !scripts/clean-dev.ps1
 !scripts/clean-dev.bat
 !scripts/build-sidecar.mjs
+!scripts/verify-sidecar-bundles.mjs
 
 # GUI 测试运行时产物 (脚本本身入库)
 test-visual/current/
