@@ -1,3 +1,19 @@
+## 2026-11-30（第一百一十六轮）：MCP Server P3（stdio e2e + 文档，不升版本）
+
+> 按 MCP Server v1.1.4 的 P3 范围落地：补真实进程 stdio 端到端测试、用户/架构文档，
+> 并完成最终门禁。
+
+- **stdio e2e**（`src-tauri/mcp-server/tests/stdio_e2e.rs`）：真正 spawn sidecar，
+  逐行 JSON-RPC 断言 `initialize` / `tools/list` / 闭合端口下的 `search_documents`
+  （工具级 `[未连接]` 错误）与未知工具（协议级错误）；断言 stdout 只有 JSON-RPC、
+  日志全部在 stderr。仅 debug 编译（依赖 `--dev-insecure-tls` 测试开关）。
+- **文档**：新增 `docs/MCP_SERVER.md`（前置条件、六工具参考、各客户端配置、张三示例、
+  RRF/分页语义、隐私与残余代理风险、排障、平台差异、开发门禁）；README 增加 MCP 功能表；
+  USER_MANUAL 增加第十四章；ARCHITECTURE 增加「MCP 接入端」小节。
+- **安全复核**：`get_index_status` 失败详情默认不返回；开启后仅 basename + 绝对路径脱敏
+  （`D:/…`、UNC、`/Users/…`、`/home/…` → `<path>`）并截断 200 字符；结构化响应同样脱敏。
+- **门禁**：`cargo test --workspace`（含新 e2e）、`tsc -b`、`vitest`、`oxlint`、semgrep ERROR 全部通过。
+
 ## 2026-11-30（第一百一十五轮）：MCP Server P2（sidecar 打包 + 设置页，不升版本）
 
 > 按 MCP Server v1.1.4 的 P2 范围落地。Windows 安装包已实测；macOS / Linux 待对应

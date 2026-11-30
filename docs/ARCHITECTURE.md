@@ -495,6 +495,27 @@ LLM 的上下文窗口有限，不能把几万条命中全塞进去。所以设�
 
 ---
 
+## 十二·附、MCP 接入端（本地 LLM）
+
+```
+LLM 客户端 ──stdio MCP──► link-searcher-mcp ──HTTPS+MCP只读令牌──► Web API
+```
+
+- **不进主程序进程**：独立成员 crate（`src-tauri/mcp-server`），复用 Web API，避免重复实现检索/RAG。
+- **两套令牌**：`web_api_token`（完整权限）与 `mcp_api_token`（只读）。鉴权中间件根据令牌写
+  `ApiScope`；`readonly_guard` 只允许回环来源与白名单路由，非回环直接 403。
+- **六个只读工具**：`search_documents` / `read_document` / `list_libraries` / `list_files` /
+  `get_index_status` / `check_terms`。
+- **查询转换**：由客户端模型负责；sidecar 只做确定性同义词/疑问词扩展与 RRF 合并（窗口 ≤100，
+  总候选 ≤400），不做服务端改写。
+- **读取**：`GET /api/files/{id}/text` 用 SQLite `substr/length` 按 Unicode 码点切片，不整文复制。
+- **传输**：证书指纹固定（`data_dir/tls/cert.pem`）+ 禁代理/重定向；默认路径无任何跳过校验的开关。
+- **运维**：设置页「MCP」负责状态、客户端配置复制、自检、令牌轮换；主程序必须运行且 Web API 已启用。
+
+详见 [`MCP_SERVER.md`](MCP_SERVER.md)。
+
+---
+
 ## 十三、核心设计原则
 
 1. **性能优先**：全文搜索毫秒级，多线程并行索引，增量更新。
