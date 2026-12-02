@@ -141,3 +141,9 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }}
+
+      # The installer existing is not enough: the sidecar must be inside it.
+      - name: Verify sidecar in bundles
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node scripts/verify-sidecar-bundles.mjs --target ${{ matrix.target }}

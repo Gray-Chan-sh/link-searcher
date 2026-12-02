@@ -9,7 +9,7 @@ use regex::Regex;
 
 /// Mask absolute paths that may appear inside provider error messages.
 static ABS_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b[a-z]:[\\/][^:\r\n]*|\\\\[^:\s]+|/(?:Users|home)/[^:\s]+")
+    Regex::new(r"(?i)\b[a-z]:[\\/][^:\r\n]*|\\\\[^:\s]+|/(?:Users|home|Volumes|private|mnt|media|run/media)/[^:\s]+")
         .expect("valid path-masking regex")
 });
 
@@ -138,6 +138,27 @@ fn hit_line(i: usize, hit: &crate::api::SearchHit) -> String {
     )
 }
 
+/// RRF rows must not present the raw per-query score as the merged relevance:
+/// `hit.score` comes from whichever sub-query found the document, while the
+/// ordering is driven by `rrf`. Label both so the model can tell them apart.
+fn hit_line_rrf(i: usize, item: &MergedHit) -> String {
+    format!(
+        "{}. `{}` ｜ file_id={} ｜ {} ｜ 原始分 {:.2} ｜ RRF {:.4} ｜ 命中 {} 个查询\n   {}\n",
+        i + 1,
+        safe_path(&item.hit.path),
+        item.hit.file_id,
+        if item.hit.file_ext.is_empty() {
+            "?"
+        } else {
+            &item.hit.file_ext
+        },
+        item.hit.score,
+        item.rrf,
+        item.matched_queries.len(),
+        sanitize_snippet(&item.hit.snippet)
+    )
+}
+
 pub fn format_search(query: &SearchQuery, resp: &SearchResponse) -> String {
     let semantic = match (query.semantic, resp.semantic_applied) {
         (true, true) => "已生效",
@@ -168,13 +189,14 @@ pub fn format_rrf(
     limit: usize,
     pool_per_query: usize,
     queries_executed: &[String],
+    failed_queries: &[(String, String)],
     semantic_applied: bool,
 ) -> String {
     let start = (page.saturating_sub(1)).saturating_mul(limit);
     let page_hits: Vec<&MergedHit> = merged.iter().skip(start).take(limit).collect();
     let mut text = format!(
         "合并候选 {} 条（估算，非全库总数；每个查询取 {} 条）\n\
-         实际查询：{}\n语义：{}\n\n",
+         实际查询：{}\n语义：{}\n",
         merged.len(),
         pool_per_query,
         queries_executed
@@ -184,13 +206,23 @@ pub fn format_rrf(
             .join(" / "),
         if semantic_applied { "已生效" } else { "未启用" }
     );
+    if !failed_queries.is_empty() {
+        text.push_str(&format!(
+            "失败查询 {} 个（结果不完整）：\n",
+            failed_queries.len()
+        ));
+        for (query, error) in failed_queries {
+            text.push_str(&format!("  - `{query}`：{}\n", clip_chars(error, 200)));
+        }
+    }
+    text.push('\n');
 
     if page_hits.is_empty() {
         text.push_str(empty_hint());
         return clip_output(text);
     }
     for (i, item) in page_hits.iter().enumerate() {
-        text.push_str(&hit_line(i, &item.hit));
+        text.push_str(&hit_line_rrf(i, item));
         text.push_str(&format!(
             "   命中查询：{}\n",
             item.matched_queries.join(" / ")
@@ -376,5 +408,79 @@ mod tests {
         let err = &with["recent_errors"][0];
         assert_eq!(err["path"], "b.pdf");
         assert!(!err["error"].as_str().unwrap().contains("D:/"));
+    }
+
+    #[test]
+    fn masks_macos_and_linux_volume_paths() {
+        for raw in [
+            "/Volumes/External/secret.pdf",
+            "/private/var/folders/x/y.pdf",
+            "/mnt/data/x.pdf",
+            "/media/usb/x.pdf",
+            "/run/media/usb/x.pdf",
+        ] {
+            assert_eq!(super::sanitize_error_text(raw), "<path>", "{raw}");
+        }
+    }
+
+    #[test]
+    fn leaves_dates_and_urls_alone() {
+        assert_eq!(super::sanitize_error_text("2024/05/01"), "2024/05/01");
+        assert_eq!(
+            super::sanitize_error_text("https://example.com/a"),
+            "https://example.com/a"
+        );
+    }
+
+    fn rrf_hit() -> crate::rrf::MergedHit {
+        crate::rrf::MergedHit {
+            hit: crate::api::SearchHit {
+                file_id: "f1".into(),
+                file_name: "x.pdf".into(),
+                file_ext: "pdf".into(),
+                path: "a/x.pdf".into(),
+                snippet: "hello".into(),
+                score: 12.34,
+                mtime: 0,
+                file_size: 0,
+                duplicate_count: 1,
+                duplicate_paths: vec![],
+            },
+            rrf: 0.032,
+            best_rank: 1,
+            matched_queries: vec!["q1".into(), "q2".into()],
+        }
+    }
+
+    #[test]
+    fn rrf_view_labels_raw_and_fused_scores() {
+        let text = super::format_rrf(
+            &[rrf_hit()],
+            1,
+            10,
+            20,
+            &["q1".into(), "q2".into()],
+            &[],
+            false,
+        );
+        assert!(text.contains("原始分 12.34"), "{text}");
+        assert!(text.contains("RRF 0.0320"), "{text}");
+        assert!(text.contains("命中 2 个查询"), "{text}");
+        assert!(!text.contains("｜ 12.34 分"), "{text}");
+    }
+
+    #[test]
+    fn rrf_view_reports_failed_sub_queries() {
+        let text = super::format_rrf(
+            &[],
+            1,
+            10,
+            20,
+            &["ok".into()],
+            &[("bad".into(), "boom".into())],
+            false,
+        );
+        assert!(text.contains("失败查询 1 个"), "{text}");
+        assert!(text.contains("`bad`"), "{text}");
     }
 }

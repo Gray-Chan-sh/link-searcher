@@ -45,6 +45,25 @@ jobs:
         with:
           node-version: 22
 
+      # Tauri's Linux build needs GTK/GLib/WebKit headers; without them
+      # `cargo check` fails in glib-sys / gobject-sys (see release.yml).
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libglib2.0-dev \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libxdo-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            libgbm-dev \
+            patchelf
+
       - name: Build sidecars (externalBin is checked at compile time)
         run: node scripts/build-sidecar.mjs
 
@@ -65,11 +84,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Semgrep
+        run: pipx install semgrep
+
+      # `returntocorp/semgrep-action@v1` has no `args` input; passing
+      # `--severity ERROR` there made the container try to exec `--severity`.
+      # Run the scanner directly instead (same command as AGENTS.md).
       - name: Run Semgrep
-        uses: returntocorp/semgrep-action@v1
-        with:
-          config: |
-            .semgrep/custom.yml
-            p/owasp-top-ten
-            p/secrets
-          args: --severity ERROR
+        run: |
+          semgrep scan \
+            --config .semgrep/custom.yml \
+            --config p/owasp-top-ten \
+            --config p/secrets \
+            --severity ERROR

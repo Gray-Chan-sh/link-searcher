@@ -108,6 +108,10 @@ SQLite + Tantivy
 多查询：RRF 合并；`page × limit ≤ 100`，每查询候选 ≤100，总候选 ≤400；`total=null`，返回 `candidate_count`。
 
 > 需要深翻页时：**只提供主查询、不传 `queries`，并设置 `expand=false`**。
+>
+> 多查询只支持 `sort=score` + `sort_order=desc`；传 `asc` 会返回参数错误。需要升序、日期或名称排序时改用单查询。
+>
+> 多查询结果会同时标注 `原始分`（该次检索的分数）、`RRF`（融合分）与 `命中 N 个查询`。若部分子查询失败，文本会列出"失败查询"并返回 `failed_queries`（结果不完整）；`queries_executed` 只含成功的查询，`queries_requested` 为全部请求。
 
 ### 4.2 `read_document`
 
@@ -139,6 +143,8 @@ SQLite + Tantivy
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `include_errors` | false | 为 true 时返回最近 ≤5 条失败：仅 basename + 路径脱敏 + ≤200 字符 |
+
+路径脱敏覆盖：Windows 盘符 / UNC、`/Users`、`/home`、`/Volumes`、`/private`、`/mnt`、`/media`、`/run/media`。
 
 用于解释"为什么搜不到"。
 
@@ -232,7 +238,7 @@ sidecar 日志全部写 stderr（stdout 是 JSON-RPC 协议流），默认 `warn
 
 | 平台 | 已验证 | 说明 |
 |---|---|---|
-| Windows | ✅ 安装包/MSI、release sidecar 自检 | 与主程序同目录 |
+| Windows | ✅ MSI/NSIS 解包检查内含 sidecar、release sidecar 自检 | 与主程序同目录 |
 | macOS | ⏳ | 需验证 `Contents/MacOS` 嵌套二进制签名/公证 |
 | Linux deb/rpm | ⏳ | 主程序同目录 |
 | Linux AppImage | ⏳ | 首次解析时复制到 `data_dir/mcp/<version>/` |
@@ -250,9 +256,9 @@ npm run verify:sidecar -- --target <triple>
 - release 目录中 sidecar 与主程序同目录且非空；
 - macOS：`.app/Contents/MacOS/link-searcher-mcp` 存在且可执行；
 - Linux：`.deb` / `.rpm` 内含 `/usr/bin/link-searcher-mcp`；AppImage 解包后含 `usr/bin/link-searcher-mcp`；
-- Windows：MSI/NSIS 安装包存在（release 目录 sidecar 已检查）。
+- Windows：解包 MSI（`msiexec /a`）与 NSIS（`7z x`），确认安装包内部含 `link-searcher-mcp.exe`，而不只是安装包存在。
 
-Windows 本机已通过；macOS / Linux 需要在对应平台执行（或加入 release CI）。
+Windows 本机已通过；`release.yml` 在 Windows 构建后会自动执行该检查。macOS / Linux 需要在对应平台执行（或后续加入 release CI）。
 
 ---
 

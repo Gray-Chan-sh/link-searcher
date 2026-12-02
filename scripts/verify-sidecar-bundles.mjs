@@ -9,7 +9,8 @@
 // - sidecar next to the built main executable;
 // - macOS: `<app>.app/Contents/MacOS/link-searcher-mcp` exists and is executable;
 // - Linux: deb/rpm contain the sidecar under /usr/bin; AppImage squashfs has usr/bin sidecar;
-// - Windows: MSI/NSIS bundle directory exists (release exe sidecar already checked).
+// - Windows: MSI/NSIS installers actually contain `link-searcher-mcp.exe`
+//   (MSI via `msiexec /a`, NSIS via `7z x`).
 //
 // Exit code 1 with an actionable message on failure.
 
@@ -23,7 +24,7 @@ import {
   statSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 function argValue(key) {
   const i = process.argv.indexOf(key)
@@ -57,6 +58,43 @@ if (existsSync(sidecar)) {
 function list(dir, filter) {
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter(filter).map((name) => join(dir, name))
+}
+
+// Recursive existence check; avoids relying on `readdirSync(..., {recursive})`
+// so the script also runs on older Node versions.
+function findFile(dir, fileName) {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (findFile(path, fileName)) return true
+    } else if (entry.name === fileName) {
+      return true
+    }
+  }
+  return false
+}
+
+function find7z() {
+  const candidates = [
+    '7z',
+    'C:\\Program Files\\7-Zip\\7z.exe',
+    'C:\\Program Files (x86)\\7-Zip\\7z.exe',
+  ]
+  for (const candidate of candidates) {
+    try {
+      execFileSync(candidate, ['i'], { stdio: 'ignore' })
+      return candidate
+    } catch {
+      // try next
+    }
+  }
+  return null
 }
 
 if (process.platform === 'darwin') {
@@ -120,6 +158,39 @@ if (process.platform === 'win32') {
   const msi = list(join(root, 'bundle', 'msi'), (n) => n.endsWith('.msi'))
   const nsis = list(join(root, 'bundle', 'nsis'), (n) => n.endsWith('.exe'))
   check(msi.length + nsis.length > 0, '找到 MSI 或 NSIS 安装包')
+
+  // Admin-install the MSI into a temp dir and look for the sidecar. Existence
+  // of the installer alone proves nothing: the bundle can be missing the file.
+  for (const installer of msi) {
+    const dir = mkdtempSync(join(tmpdir(), 'ls-msi-'))
+    try {
+      execFileSync(
+        'msiexec',
+        ['/a', resolve(installer), '/qn', `TARGETDIR=${dir}`],
+        { stdio: 'ignore' },
+      )
+      check(findFile(dir, exe), `MSI 内含 sidecar：${installer}`)
+    } catch (e) {
+      problems.push(`MSI 解包失败（${installer}）：${e.message}`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  // NSIS is a 7z-readable archive on GitHub's windows-latest runner.
+  for (const installer of nsis) {
+    const dir = mkdtempSync(join(tmpdir(), 'ls-nsis-'))
+    try {
+      const sevenZip = find7z()
+      if (!sevenZip) throw new Error('未找到 7z，无法检查 NSIS 内容')
+      execFileSync(sevenZip, ['x', installer, `-o${dir}`, '-y'], { stdio: 'ignore' })
+      check(findFile(dir, exe), `NSIS 内含 sidecar：${installer}`)
+    } catch (e) {
+      problems.push(`NSIS 解包失败（${installer}）：${e.message}`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 }
 
 for (const line of ok) console.log(`  OK  ${line}`)
