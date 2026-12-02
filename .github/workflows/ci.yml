@@ -81,7 +81,15 @@ jobs:
         run: node scripts/build-sidecar.mjs
 
       - name: cargo check
-        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace
+        run: |
+          # tauri-build copies externalBin to target/debug/<name>; a stale
+          # directory there makes it panic with EISDIR on remove_file. Show it,
+          # clear it, and skip `lark-bot` here (the sidecar step already
+          # compiled that package).
+          ls -ld src-tauri/target/debug/lark-bot src-tauri/target/debug/link-searcher-mcp 2>&1 || true
+          rm -rf src-tauri/target/debug/lark-bot
+          rm -rf src-tauri/target/debug/link-searcher-mcp
+          cargo check --manifest-path src-tauri/Cargo.toml --workspace --exclude lark-bot
 
       - name: cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
