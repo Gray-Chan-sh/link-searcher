@@ -72,6 +72,14 @@ jobs:
       - name: Build sidecars (externalBin is checked at compile time)
         run: node scripts/build-sidecar.mjs
 
+      # `tauri::generate_context!` requires frontendDist to exist. The real
+      # frontend is built in the `frontend` job / release workflow; a stub is
+      # enough for cargo check/test.
+      - name: Stub frontend dist
+        run: |
+          mkdir -p dist
+          printf '<!doctype html><html><body>ci</body></html>\n' > dist/index.html
+
       # tauri-build 2.6.3 assumes the old OUT_DIR layout. On the new layout it
       # computes target_dir=target/debug/build and panics with EISDIR when the
       # sidecar name matches a workspace package (tauri-apps/tauri#15849).
