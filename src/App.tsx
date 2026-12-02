@@ -119,7 +119,6 @@ export default function App() {
 
   const navItems = [
     { to: '/', label: t('search'), icon: SearchIcon },
-    { to: '/chat', label: t('ai_chat'), icon: FileTextIcon },
     { to: '/browse', label: t('browse'), icon: FolderIcon },
     { to: '/directories', label: t('directories'), icon: FolderIcon },
     { to: '/index', label: t('index_status'), icon: ActivityIcon },

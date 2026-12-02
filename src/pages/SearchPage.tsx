@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useSearch } from '../hooks/useSearch'
 import { useDirs } from '../hooks/useDirs'
 import { useIsMobile } from '../hooks/useIsMobile'
@@ -25,7 +25,6 @@ interface RefineStep {
 
 export default function SearchPage() {
   const { t } = useI18n()
-  const navigate = useNavigate()
   const search = useSearch()
   const { dirs } = useDirs()
   const isMobile = useIsMobile()
@@ -173,19 +172,6 @@ export default function SearchPage() {
     setRefineHistory(prev => { const c = [...prev]; c[refineIndex] = { ...c[refineIndex]!, selectedIds: next }; return c })
   }
 
-  const goToChat = () => {
-    if (!currentRefine || currentRefine.selectedIds.size === 0) return
-    const byId = new Map(allFileRows.map(r => [r.file_id, r.path]))
-    const paths: string[] = []
-    for (const id of currentRefine.selectedIds) {
-      const p = byId.get(id)
-      if (p) paths.push(p)
-    }
-    sessionStorage.setItem('ls_pending_chat_paths', JSON.stringify(paths))
-    sessionStorage.setItem('ls_pending_chat_query', search.query)
-    navigate('/chat')
-  }
-
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const active = document.activeElement
@@ -267,10 +253,6 @@ export default function SearchPage() {
                       className="px-2 py-1 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30 transition-colors">清空</button>
                     <button onClick={exitRefine}
                       className="px-2 py-1 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">退出</button>
-                    <button onClick={goToChat} disabled={!currentRefine || currentRefine.selectedIds.size === 0}
-                      className="px-3 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-lg transition-colors">
-                      去聊天 ({currentRefine?.selectedIds.size ?? 0})
-                    </button>
                   </>
                 ) : (
                   <>

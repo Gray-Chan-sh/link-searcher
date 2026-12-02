@@ -1,3 +1,12 @@
+## 2026-12-01（第一百一十八轮）：移除桌面 AI 聊天入口（不升版本）
+
+- **移除桌面 `/chat` 入口**：`src/App.tsx` 删除侧边栏「AI 聊天」导航项；`src/pages/SearchPage.tsx`
+  删除「去聊天 (N)」按钮及其 `goToChat` 跳转（连同不再使用的 `useNavigate`）。桌面问答改由
+  Chatbox 等 MCP 客户端承担。
+- **保留**：`/chat` 路由（飞书回答卡片「打开详情」的 `#/chat?origin=lark&session=<id>` 深链
+  继续可用）、`AiChat` / `ChatPanel` 组件、Rust 问答后端与 `/api/ai/*`、飞书 bot。
+- **文档**：README / USER_MANUAL 注明桌面入口已移除、后端能力保留。
+
 ## 2026-11-30（第一百一十七轮）：MCP 跨平台打包校验与 LM Studio 配置验收（不升版本）
 
 - **跨平台 sidecar 校验脚本** `scripts/verify-sidecar-bundles.mjs`（`npm run verify:sidecar`）：
