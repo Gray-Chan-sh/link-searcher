@@ -37,15 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # tauri-build 2.6.3 miscomputes target_dir on Cargo's new OUT_DIR layout
-      # (build/<pkg>/<hash>/out, Cargo 1.99+), so it tries to remove the
-      # build-script directory of the same name and panics with EISDIR
-      # (tauri-apps/tauri#15849). Pin the toolchain the project is tested with
-      # until tauri-build is upgraded.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.98.1
 
       - name: Setup Node.js (sidecar build)
         uses: actions/setup-node@v4
@@ -79,11 +72,22 @@ jobs:
       - name: Build sidecars (externalBin is checked at compile time)
         run: node scripts/build-sidecar.mjs
 
+      # tauri-build 2.6.3 assumes the old OUT_DIR layout. On the new layout it
+      # computes target_dir=target/debug/build and panics with EISDIR when the
+      # sidecar name matches a workspace package (tauri-apps/tauri#15849).
+      # The sidecar step above already compiled both crates, so check them out
+      # of the workspace run and test them separately.
       - name: cargo check
-        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace
+        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --exclude lark-bot --exclude link-searcher-mcp
 
-      - name: cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+      - name: cargo test (sidecars)
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p lark-bot -p link-searcher-mcp
+
+      - name: cargo test (workspace)
+        run: |
+          rm -rf src-tauri/target/debug/build/lark-bot
+          rm -rf src-tauri/target/debug/build/link-searcher-mcp
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace --exclude lark-bot --exclude link-searcher-mcp
 
   semgrep:
     name: Semgrep security scan

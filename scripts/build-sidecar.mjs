@@ -28,7 +28,7 @@
 //   node scripts/build-sidecar.mjs --release --target x86_64-apple-darwin  # 交叉（CI 等价形态）
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const release = process.argv.includes('--release')
@@ -90,4 +90,13 @@ for (const name of SIDECARS) {
   const dest = join(outDir, `${name}-${target}${exeExt}`)
   copyFileSync(src, dest)
   console.log(`[sidecar] ${src} -> ${dest}`)
+
+  // Newer Cargo versions create `target/<profile>/build/<pkg>` for every
+  // package. tauri-build 2.6.3 miscomputes its target dir on that layout and
+  // tries to remove that *directory* as if it were the sidecar copy, panicking
+  // with EISDIR (tauri-apps/tauri#15849). Drop it before the main build runs.
+  const buildDir = cross
+    ? join('src-tauri', 'target', target, profile, 'build', name)
+    : join('src-tauri', 'target', profile, 'build', name)
+  rmSync(buildDir, { recursive: true, force: true })
 }
