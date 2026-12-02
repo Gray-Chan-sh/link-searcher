@@ -117,11 +117,14 @@ fn setup_app(
 }
 
 /// Invoke a Tauri IPC command and return the deserialized response body.
-fn invoke_cmd(
+/// Invoke a command and return its error instead of panicking. Used by tests
+/// that only assert the *argument shape* (a business error such as "AI not
+/// configured" is expected on machines without an LLM).
+fn invoke_cmd_opt(
     webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
     cmd: &str,
     args: Value,
-) -> Value {
+) -> Result<Value, String> {
     let response = get_ipc_response(
         webview,
         InvokeRequest {
@@ -142,11 +145,18 @@ fn invoke_cmd(
             invoke_key: INVOKE_KEY.to_string(),
         },
     )
-    .unwrap_or_else(|e| panic!("IPC call '{cmd}' returned error: {e}"));
+    .map_err(|e| e.to_string())?;
 
-    response
-        .deserialize::<Value>()
-        .unwrap_or_else(|e| panic!("failed to deserialize IPC response for '{cmd}': {e}"))
+    response.deserialize::<Value>().map_err(|e| e.to_string())
+}
+
+fn invoke_cmd(
+    webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    cmd: &str,
+    args: Value,
+) -> Value {
+    invoke_cmd_opt(webview, cmd, args)
+        .unwrap_or_else(|e| panic!("IPC call '{cmd}' returned error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +272,7 @@ fn test_ipc_conversation_ask_full_recall_param_accepted() {
     let tmp = TempDir::new("full_recall");
     let (_app, webview) = setup_app(&tmp);
 
-    let result = invoke_cmd(
+    let err = invoke_cmd_opt(
         &webview,
         "conversation_ask",
         json!({
@@ -273,10 +283,12 @@ fn test_ipc_conversation_ask_full_recall_param_accepted() {
             "strictDocs": false,
             "fullRecall": true,
         }),
-    );
+    )
+    .err()
+    .unwrap_or_default();
 
     // 参数解析成功的标志：错误来自函数体内部（包含 "AI"），而非框架参数错误（含 "field"/"missing"）
-    let err = result.as_str().unwrap_or("");
+
     assert!(
         !err.contains("field") && !err.contains("missing"),
         "full_recall 参数未被正确接收：{err}"
@@ -289,7 +301,7 @@ fn test_ipc_conversation_ask_full_recall_omitted_backward_compat() {
     let tmp = TempDir::new("full_recall_compat");
     let (_app, webview) = setup_app(&tmp);
 
-    let result = invoke_cmd(
+    let err = invoke_cmd_opt(
         &webview,
         "conversation_ask",
         json!({
@@ -299,9 +311,10 @@ fn test_ipc_conversation_ask_full_recall_omitted_backward_compat() {
             "sessionRetrievalScope": [],
             "strictDocs": false,
         }),
-    );
+    )
+    .err()
+    .unwrap_or_default();
 
-    let err = result.as_str().unwrap_or("");
     assert!(
         !err.contains("field") && !err.contains("missing"),
         "省略 fullRecall 时应向后兼容：{err}"

@@ -3,6 +3,7 @@
 - **CI 可运行**：`ci.yml` 的 Rust job 补装 GTK/GLib/WebKit 等 Linux 依赖（此前 `cargo check` 在 `glib-sys` 失败、`cargo test` 被跳过）；Semgrep 改用 `pipx install semgrep` + `semgrep scan ... --severity ERROR`（`returntocorp/semgrep-action@v1` 没有 `args` 输入，原配置会让容器把 `--severity` 当命令执行）。
 - **CI（Linux sidecar）**：`tauri-build 2.6.3` 在新 Cargo 的 `OUT_DIR` 布局下把 `target/debug/build/<sidecar>` 当成 sidecar 副本并 `remove_file` 失败（`tauri-apps/tauri#15849`）；`build-sidecar.mjs` 构建后清理该目录，CI 把两个 sidecar 包从 workspace check/test 中拆出单独执行。
 - **Linux CI 测试**：`safe_rel_path` 在 Unix 上也拒绝 `C:/...` 盘符路径；`load` 的 OCR 单调断言改为按实际核数配置验证（CI 4 核时默认 soft=8 不成立）；`observe_config_content` 用唯一内容避免进程级已知哈希被并行测试污染。
+- **ipc_test**：`conversation_ask` 的两个 `full_recall` 参数测试改用不 panic 的调用助手，只校验参数解析（未配置 AI 时的业务错误视为通过）。
 - **Windows 安装包真校验**：`verify-sidecar-bundles.mjs` 对 MSI（`msiexec /a`）和 NSIS（`7z x`）解包，确认内含 `link-searcher-mcp.exe`；`release.yml` 在 Windows 构建后执行该检查。
 - **多查询排序**：`search_documents` 的 `queries` 模式拒绝 `sort_order=asc`（RRF 按降序名次融合，无法兑现升序），并抽出 `validate_multi_query_sort` 单测。
 - **部分失败可见**：多查询记录 `failed_queries`，文本提示"结果不完整"；`queries_executed` 只含成功查询，新增 `queries_requested`。
