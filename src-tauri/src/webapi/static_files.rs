@@ -193,6 +193,12 @@ fn is_safe_rel_path(rel: &str) -> bool {
         // URI 路径只会用 `/`；出现 `\` 一律当可疑（Windows 会把它当分隔符）。
         return false;
     }
+    // Windows 盘符路径（`C:/...`）在 Windows 上算绝对路径，在 Unix 上却会被
+    // `Path` 当成普通相对路径；这条闸门与测试都必须与宿主平台无关。
+    let bytes = rel.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
     let p = std::path::Path::new(rel);
     if p.is_absolute() {
         return false;

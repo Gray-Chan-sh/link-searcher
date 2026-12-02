@@ -1580,7 +1580,10 @@ mod tests {
     /// 否则应用自己的每次保存都会被当成"外部改动"（重载风暴）。
     #[test]
     fn observe_config_content_suppresses_self_writes_and_reports_lark_change() {
-        let base = AppConfig::default();
+        // 已知哈希是进程级全局；并行跑时别的测试可能已经 observe 过默认配置。
+        // 用唯一语言标记确保首次内容一定不同于当前已知哈希。
+        let mut base = AppConfig::default();
+        base.language = format!("__observe_test_{}__", std::process::id());
         let base_json = serde_json::to_string_pretty(&base).unwrap();
 
         // 建立基线：无论此前是什么状态，这里都把它固定为 base_json。

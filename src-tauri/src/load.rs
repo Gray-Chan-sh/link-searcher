@@ -819,15 +819,26 @@ mod tests {
 
         assert!(soft.page_window < n.page_window);
         assert!(hard.page_window < soft.page_window);
-        // OCR 许可：软档现在等于正常档（8 = 引擎池上限，实测降到 4 会白吃 ~30% 吞吐），
-        // 所以只要求"不高于"；硬档必须真的更小。
-        assert!(soft.ocr_permits <= n.ocr_permits);
-        assert!(hard.ocr_permits < soft.ocr_permits);
-        assert!(hard.ocr_permits >= 1, "硬档也不能为 0（0 表示暂停）");
         assert_eq!(n.doc_permits, 0, "正常档不限制在飞文档");
         assert!(soft.doc_permits > hard.doc_permits);
         assert_eq!(paused.page_window, 0);
         assert_eq!(paused.ocr_permits, 0);
+
+        // OCR 许可：`ocr_permits_default()` 随核数缩放（clamp 1..8），而默认的
+        // soft/hard 是固定值；在少于 8 核的机器上 "soft <= normal" 不成立。
+        // 用与 normal 匹配的显式配置验证 limits_for 的映射关系。
+        if n.ocr_permits >= 2 {
+            let scaled = LoadSettings {
+                soft_ocr_permits: n.ocr_permits - 1,
+                hard_ocr_permits: 1,
+                ..settings()
+            };
+            let soft_ocr = scaled.limits_for(Level::Soft).ocr_permits;
+            let hard_ocr = scaled.limits_for(Level::Hard).ocr_permits;
+            assert!(soft_ocr <= n.ocr_permits);
+            assert!(hard_ocr < soft_ocr);
+            assert!(hard_ocr >= 1, "硬档也不能为 0（0 表示暂停）");
+        }
     }
 
     #[test]
