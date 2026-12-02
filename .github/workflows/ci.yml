@@ -89,7 +89,10 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --exclude lark-bot --exclude link-searcher-mcp
 
       - name: cargo test (sidecars)
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p lark-bot -p link-searcher-mcp
+        run: |
+          rm -rf src-tauri/target/debug/build/lark-bot
+          rm -rf src-tauri/target/debug/build/link-searcher-mcp
+          cargo test --manifest-path src-tauri/Cargo.toml -p lark-bot -p link-searcher-mcp
 
       - name: cargo test (workspace)
         run: |
