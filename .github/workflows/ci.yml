@@ -82,17 +82,22 @@ jobs:
 
       - name: cargo check
         run: |
-          # tauri-build copies externalBin to target/debug/<name>; a stale
-          # directory there makes it panic with EISDIR on remove_file. Show it,
-          # clear it, and skip `lark-bot` here (the sidecar step already
-          # compiled that package).
-          ls -ld src-tauri/target/debug/lark-bot src-tauri/target/debug/link-searcher-mcp 2>&1 || true
-          rm -rf src-tauri/target/debug/lark-bot
-          rm -rf src-tauri/target/debug/link-searcher-mcp
+          # tauri-build 2.6.3 assumes OUT_DIR is exactly three levels below
+          # target/debug. Newer Cargo adds a level (build/<pkg>/<hash>/out),
+          # so it computes target_dir=target/debug/build and tries to copy the
+          # sidecar onto the *build-script directory* of the same name
+          # (tauri-apps/tauri#15849). Clear those paths before checking; the
+          # sidecar step above already compiled both crates.
+          ls -ld src-tauri/target/debug/build/lark-bot src-tauri/target/debug/build/link-searcher-mcp 2>&1 || true
+          rm -rf src-tauri/target/debug/build/lark-bot
+          rm -rf src-tauri/target/debug/build/link-searcher-mcp
           cargo check --manifest-path src-tauri/Cargo.toml --workspace --exclude lark-bot
 
       - name: cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+        run: |
+          rm -rf src-tauri/target/debug/build/lark-bot
+          rm -rf src-tauri/target/debug/build/link-searcher-mcp
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
   semgrep:
     name: Semgrep security scan
