@@ -45,6 +45,11 @@ jobs:
         with:
           node-version: 22
 
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       # Tauri's Linux build needs GTK/GLib/WebKit headers; without them
       # `cargo check` fails in glib-sys / gobject-sys (see release.yml).
       - name: Install Linux dependencies
@@ -64,13 +69,16 @@ jobs:
             libgbm-dev \
             patchelf
 
+      # A rust-cache restore can put a stale *directory* at
+      # target/debug/<sidecar>; tauri-build then panics with EISDIR when it
+      # removes that path before copying the real binary. Clear both first.
+      - name: Clean stale sidecar outputs
+        run: |
+          rm -rf src-tauri/target/debug/lark-bot
+          rm -rf src-tauri/target/debug/link-searcher-mcp
+
       - name: Build sidecars (externalBin is checked at compile time)
         run: node scripts/build-sidecar.mjs
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
 
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml --workspace
