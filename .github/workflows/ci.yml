@@ -69,6 +69,13 @@ jobs:
             libgbm-dev \
             patchelf
 
+      # `webapi_http` builds a real Wry app; GTK needs a display even on CI.
+      - name: Start Xvfb
+        run: |
+          sudo apt-get install -y xvfb
+          Xvfb :99 -screen 0 1024x768x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+
       - name: Build sidecars (externalBin is checked at compile time)
         run: node scripts/build-sidecar.mjs
 
